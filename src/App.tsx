@@ -7,7 +7,6 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 
 import { Sidebar, ScreenTab } from './components/Sidebar';
 import { SearchScreen } from './components/SearchScreen';
-import { ClientSideScrapeScreen } from './components/ClientSideScrapeScreen';
 import { ExtensionScrapeScreen } from './components/ExtensionScrapeScreen';
 import { ResultsScreen } from './components/ResultsScreen';
 import { ExportScreen } from './components/ExportScreen';
@@ -389,13 +388,20 @@ export default function App() {
   const [appNotification, setAppNotification] = useState<{ message: string; type: 'error' | 'success' | 'info' } | null>(null);
 
   // Handlers
-  const handleStartScrape = async (projectName: string, categoryName: string, segment: string, location: string, limit: number) => {
+  const handleStartScrape = async (
+    projectName: string,
+    categoryName: string,
+    segment: string,
+    location: string,
+    limit: number,
+    source: 'server_browserless' | 'client_browser' = 'server_browserless'
+  ) => {
     try {
       setAppNotification(null);
       const res = await apiFetch('/api/v1/jobs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectName, categoryName, segment, location, limit, force: true }),
+        body: JSON.stringify({ projectName, categoryName, segment, location, limit, force: true, source }),
       });
 
       const contentType = res.headers.get('content-type') || '';
@@ -441,7 +447,10 @@ export default function App() {
       subscribeToJobStream(jobId);
       void loadHistory();
       setAppNotification({
-        message: `Coleta iniciada para "${segment}" em "${location}"!`,
+        message:
+          source === 'client_browser'
+            ? `Coleta no navegador preparada para "${segment}" em "${location}". Abra o Google Maps e execute o script abaixo.`
+            : `Coleta iniciada para "${segment}" em "${location}"!`,
         type: 'success',
       });
     } catch (err: any) {
@@ -670,10 +679,6 @@ export default function App() {
                 />
               }
             />
-          )}
-
-          {currentTab === 'client-scrape' && (
-            <ClientSideScrapeScreen onGoToResults={() => setCurrentTab('results')} />
           )}
 
           {currentTab === 'extension' && (

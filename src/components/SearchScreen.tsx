@@ -13,12 +13,17 @@ import {
   Layers,
   Folder,
   Tags,
+  Cloud,
+  Monitor,
+  ExternalLink,
+  Copy,
 } from 'lucide-react';
 import { ScrapeJob } from '../shared/types';
 import { BRAZILIAN_STATES, POPULAR_CATEGORIES } from '../shared/brazilLocations';
 import { ScrapeEvolutionHUD } from './ScrapeEvolutionHUD';
 import { ScrapeResultCards } from './ScrapeResultCards';
 import type { PlaceRecord } from '../shared/types';
+import { getAuthToken } from '../utils/api';
 
 async function accountFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const token =
@@ -33,7 +38,14 @@ interface SearchScreenProps {
   currentJob: ScrapeJob | null;
   isScraping: boolean;
   apiReady: boolean;
-  onStartScrape: (projectName: string, categoryName: string, segment: string, location: string, limit: number) => Promise<void>;
+  onStartScrape: (
+    projectName: string,
+    categoryName: string,
+    segment: string,
+    location: string,
+    limit: number,
+    source?: 'server_browserless' | 'client_browser'
+  ) => Promise<void>;
   onStopScrape: () => Promise<void>;
   onGoToResults: () => void;
   initialProjectName?: string;
@@ -61,6 +73,8 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   const [categories, setCategories] = useState<Array<{ id: string; name: string; project_id?: string }>>([]);
   const [catalogMessage, setCatalogMessage] = useState('');
   const [locationMode, setLocationMode] = useState<'brazil' | 'custom'>('brazil');
+  const [scrapeMode, setScrapeMode] = useState<'server_browserless' | 'client_browser'>('server_browserless');
+  const [scriptCopied, setScriptCopied] = useState(false);
 
   useEffect(() => {
     if (initialProjectName) setProjectName(initialProjectName);
@@ -180,7 +194,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   const startRegionalQuickAction = async (location: string) => {
     if (!currentJob || isScraping) return;
     const project = currentJob.project_name || `${currentJob.segment} · ${location}`;
-    await onStartScrape(project, currentJob.segment, currentJob.segment, location, currentJob.limit_requested);
+    await onStartScrape(project, currentJob.segment, currentJob.segment, location, currentJob.limit_requested, scrapeMode);
   };
 
   const createProject = async () => {
@@ -248,7 +262,114 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     setValidationError('');
     const finalProjectName = projectName.trim() || `${segment.trim()} · ${finalLoc}`;
     const finalCategoryName = categoryName.trim() || segment.trim();
-    await onStartScrape(finalProjectName, finalCategoryName, segment.trim(), finalLoc, limit);
+    setScriptCopied(false);
+    await onStartScrape(finalProjectName, finalCategoryName, segment.trim(), finalLoc, limit, scrapeMode);
+  };
+
+  const buildBrowserCollectScript = (job: ScrapeJob): string => {
+    const baseUrl = window.location.origin;
+    const token = getAuthToken() || '';
+    return `(async () => {
+  const SEGMENT = ${JSON.stringify(job.segment)};
+  const LOCATION = ${JSON.stringify(job.location)};
+  const LIMIT = ${Number(job.limit_requested || 20)};
+  const JOB_ID = ${JSON.stringify(job.id)};
+  const API_BASE = ${JSON.stringify(baseUrl)};
+  const TOKEN = ${JSON.stringify(token)};
+
+  const parseCityState = (loc) => {
+    const parts = String(loc || '').split(/[,-]/).map(p => p.trim()).filter(Boolean);
+    let state = '', city = parts[0] || '';
+    for (let i = parts.length - 1; i >= 0; i--) {
+      if (/^[A-Z]{2}$/i.test(parts[i])) { state = parts[i].toUpperCase(); if (i > 0) city = parts[i - 1]; break; }
+    }
+    return { city, state };
+  };
+  const locInfo = parseCityState(LOCATION);
+  console.log('[MapScrape] Iniciando coleta no navegador:', SEGMENT, 'em', LOCATION);
+
+  const results = [];
+  const seen = new Set();
+  let stagnant = 0;
+
+  for (let round = 0; round < Math.max(10, Math.ceil(LIMIT / 4)); round++) {
+    const before = results.length;
+    const links = Array.from(document.querySelectorAll('a[href*="/maps/place/"]'));
+    for (const link of links) {
+      if (results.length >= LIMIT) break;
+      const href = link.href || link.getAttribute('href') || '';
+      if (!href || !href.includes('/maps/place/')) continue;
+      const key = href.split('?')[0];
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const card = link.closest('[role="article"]') || link.closest('.Nv2PK') || link.parentElement?.parentElement || link.parentElement;
+      const cardText = card ? (card.innerText || '') : '';
+      const lines = cardText.split('\\n').map(l => l.trim()).filter(Boolean);
+      const headline = card?.querySelector('.qBF1Pd, .fontHeadlineSmall')?.textContent?.trim() || '';
+      const name = (link.getAttribute('aria-label') || '').trim() || headline || lines[0] || '';
+      if (!name || name.length < 2) continue;
+
+      const phoneMatch = cardText.match(/(\\+?\\d{2}\\s*)?\\(?\\d{2}\\)?\\s*9?\\d{4}[\\s\\-]?\\d{4}/);
+      const ratingFull = cardText.match(/\\b([0-5][.,]\\d)\\s*\\(([\\d.,]+(?:\\s*mil)?)\\)/i);
+      const ratingSimple = cardText.match(/\\b([0-5][.,]\\d)\\b/);
+      const addrLine = lines.find(l => /(?:^|\\b)(?:R\\.|Rua|Av\\.|Avenida|Al\\.|Alameda|Trav\\.|Praça|Rod\\.|Estrada)\\b/i.test(l));
+
+      results.push({
+        name,
+        category: SEGMENT,
+        address: addrLine ? addrLine.replace(/^[^·]*·\\s*/, '').trim() : LOCATION,
+        phone: phoneMatch ? phoneMatch[0].trim() : '',
+        rating: ratingFull ? ratingFull[1].replace(',', '.') : (ratingSimple ? ratingSimple[1].replace(',', '.') : ''),
+        review_count: ratingFull ? ratingFull[2] : '',
+        city: locInfo.city,
+        state: locInfo.state,
+        source_url: href,
+        maps_url: href,
+      });
+    }
+
+    if (results.length >= LIMIT) break;
+    stagnant = results.length === before ? stagnant + 1 : 0;
+    if (stagnant >= 5) break;
+
+    const feed = document.querySelector('div[role="feed"]');
+    if (feed) feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
+    else window.scrollBy(0, 900);
+    await new Promise(r => setTimeout(r, 2500));
+  }
+
+  console.log('[MapScrape] Encontrados:', results.length, 'estabelecimentos. Enviando...');
+  try {
+    const resp = await fetch(API_BASE + '/api/v1/scrape/collect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + TOKEN },
+      body: JSON.stringify({ jobId: JOB_ID, segment: SEGMENT, location: LOCATION, places: results, completed: true }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+    console.log('[MapScrape] Concluído!', data);
+    alert('MapScrape: ' + (data.collected || 0) + ' novo(s) contato(s) salvo(s) (' + (data.duplicates || 0) + ' duplicados).');
+  } catch (err) {
+    console.error('[MapScrape] Falha ao enviar para API:', err);
+    alert('Falha ao enviar dados para a API: ' + (err.message || err));
+  }
+})();`;
+  };
+
+  const handleOpenGoogleMapsForJob = (job: ScrapeJob) => {
+    const url = `https://www.google.com/maps/search/${encodeURIComponent(`${job.segment} ${job.location}`)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
+  const handleCopyBrowserScript = async (job: ScrapeJob) => {
+    try {
+      await navigator.clipboard.writeText(buildBrowserCollectScript(job));
+      setScriptCopied(true);
+      setTimeout(() => setScriptCopied(false), 3500);
+    } catch {
+      setScriptCopied(false);
+    }
   };
 
   const limitPresets = [10, 20, 50, 100];
@@ -272,6 +393,56 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
       {/* Main Search Form Card - Deep Dark Navy Palette */}
       <div className="bg-[#0b1429] border border-[#17274f] rounded-2xl shadow-2xl shadow-blue-950/40 p-6 sm:p-8 space-y-8">
         <form onSubmit={handleStart} className="space-y-7">
+          {/* Mode Selector: Cloud Browserless vs Local Browser */}
+          <div className="space-y-2.5">
+            <label className="block text-sm font-semibold text-slate-200">
+              Modo de Coleta
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                disabled={isScraping}
+                onClick={() => setScrapeMode('server_browserless')}
+                className={`text-left p-4 rounded-xl border transition-all cursor-pointer disabled:opacity-60 ${
+                  scrapeMode === 'server_browserless'
+                    ? 'bg-blue-600/15 border-blue-500/60 shadow-md shadow-blue-950/40'
+                    : 'bg-[#070e20] border-[#1d3162] hover:border-blue-500/35'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${scrapeMode === 'server_browserless' ? 'bg-blue-600 text-white' : 'bg-[#0d1a38] text-blue-400'}`}>
+                    <Cloud className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-white">Automático na Nuvem (Browserless)</div>
+                    <div className="text-xs text-slate-400">O servidor navega e extrai fichas completas, fotos e avaliações.</div>
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                disabled={isScraping}
+                onClick={() => setScrapeMode('client_browser')}
+                className={`text-left p-4 rounded-xl border transition-all cursor-pointer disabled:opacity-60 ${
+                  scrapeMode === 'client_browser'
+                    ? 'bg-emerald-600/15 border-emerald-500/60 shadow-md shadow-emerald-950/40'
+                    : 'bg-[#070e20] border-[#1d3162] hover:border-emerald-500/35'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${scrapeMode === 'client_browser' ? 'bg-emerald-600 text-white' : 'bg-[#0d1a38] text-emerald-400'}`}>
+                    <Monitor className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-white">No Seu Navegador (Google Maps Direto)</div>
+                    <div className="text-xs text-slate-400">Coleta direto pela sua aba do Google Maps sem usar servidor remoto.</div>
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+
           {/* Step 1 & 2: Project & Category */}
           <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
             <div className="min-w-0 space-y-2.5">
@@ -588,16 +759,28 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             {!isScraping ? (
               <button
                 type="submit"
-                className="w-full py-4 px-8 bg-blue-600 hover:bg-blue-500 text-white font-bold text-base sm:text-lg rounded-xl shadow-xl shadow-blue-600/30 hover:shadow-blue-500/40 transition-all flex items-center justify-center gap-3 cursor-pointer active:scale-98"
+                className={`w-full py-4 px-8 font-bold text-base sm:text-lg rounded-xl shadow-xl transition-all flex items-center justify-center gap-3 cursor-pointer active:scale-98 ${
+                  scrapeMode === 'client_browser'
+                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/30 hover:shadow-emerald-500/40'
+                    : 'bg-blue-600 hover:bg-blue-500 text-white shadow-blue-600/30 hover:shadow-blue-500/40'
+                }`}
               >
-                <Play className="w-5 h-5 fill-current" />
-                <span>Iniciar Coleta no Google Maps</span>
+                {scrapeMode === 'client_browser' ? <Monitor className="w-5 h-5" /> : <Play className="w-5 h-5 fill-current" />}
+                <span>
+                  {scrapeMode === 'client_browser'
+                    ? 'Preparar Coleta no Meu Navegador'
+                    : 'Iniciar Coleta no Google Maps'}
+                </span>
               </button>
             ) : (
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
                 <div className="flex-1 py-3.5 px-6 bg-[#070e20] border border-blue-500/30 text-blue-200 font-semibold text-sm rounded-xl flex items-center justify-center gap-3">
                   <Loader2 className="w-5 h-5 animate-spin text-blue-400" />
-                  <span>Coleta em andamento pelo motor Chromium...</span>
+                  <span>
+                    {currentJob?.source === 'client_browser'
+                      ? 'Aguardando envio do script no seu navegador...'
+                      : 'Coleta em andamento pelo motor Chromium...'}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -616,6 +799,60 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
       {/* Real-time Evolution HUD: displayed directly below the search controls. */}
       {currentJob && (
         <>
+          {currentJob.source === 'client_browser' && (
+            <div className="bg-[#0b1429] border border-emerald-500/35 rounded-2xl p-5 sm:p-6 space-y-4 shadow-xl">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-emerald-300">
+                    <Monitor className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-white">Executar Coleta no Seu Navegador</h3>
+                    <p className="text-xs text-slate-400">
+                      Abra o Google Maps, cole o script no Console (F12) e os leads entrarão automaticamente abaixo.
+                    </p>
+                  </div>
+                </div>
+                <code className="text-[11px] text-emerald-300 bg-emerald-950/60 border border-emerald-500/30 px-2.5 py-1 rounded-lg">
+                  Job {currentJob.id.slice(0, 8)}
+                </code>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleOpenGoogleMapsForJob(currentJob)}
+                  className="py-3 px-4 bg-blue-600/15 hover:bg-blue-600/25 border border-blue-500/40 rounded-xl text-blue-200 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>1. Abrir Google Maps ({currentJob.segment})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { void handleCopyBrowserScript(currentJob); }}
+                  className="py-3 px-4 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 rounded-xl text-emerald-200 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  {scriptCopied ? <CheckCircle2 className="w-4 h-4 text-emerald-300" /> : <Copy className="w-4 h-4" />}
+                  <span>{scriptCopied ? 'Script Copiado!' : '2. Copiar Script de Coleta'}</span>
+                </button>
+              </div>
+
+              <ol className="text-xs text-slate-300 space-y-1 bg-[#070e20] border border-[#1d3162] rounded-xl p-3.5 list-decimal list-inside">
+                <li>Clique em <strong>Abrir Google Maps</strong> e aguarde a lista lateral de empresas carregar.</li>
+                <li>Clique em <strong>Copiar Script de Coleta</strong> acima.</li>
+                <li>No Google Maps, aperte <strong>F12</strong> (aba <strong>Console</strong>). Se pedir permissão, digite <code className="text-blue-300">allow pasting</code> + Enter.</li>
+                <li>Cole o script (Ctrl+V) e aperte <strong>Enter</strong>. Os leads aparecerão em tempo real abaixo.</li>
+              </ol>
+
+              <details className="text-xs text-slate-400">
+                <summary className="cursor-pointer hover:text-slate-200 font-medium">Ver código completo do script</summary>
+                <pre className="mt-2 p-3 rounded-lg bg-black/50 text-blue-300 text-[11px] overflow-x-auto font-mono max-h-56 overflow-y-auto">
+                  {buildBrowserCollectScript(currentJob)}
+                </pre>
+              </details>
+            </div>
+          )}
+
           <div ref={progressRef}>
             <ScrapeEvolutionHUD
               currentJob={currentJob}

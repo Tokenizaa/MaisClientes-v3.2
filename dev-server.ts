@@ -1,12 +1,36 @@
-import { createApp } from './server';
+import express, { type Express } from 'express';
 
-const initialPort = Number(process.env.PORT || 3000);
+const initialPort = Number(process.env.DEV_PORT || 3000);
 
 async function startServer(): Promise<void> {
-  const app = await createApp();
+  const rootApp = express();
+  let resolvedApp: Express | null = null;
+
+  // Begin importing server & initializing app immediately, while opening port 3000 right away
+  // so startup health probes never get ECONNREFUSED during module compilation.
+  const appPromise: Promise<Express> = import('./server')
+    .then(({ createApp }) => createApp())
+    .then((app) => {
+      resolvedApp = app;
+      return app;
+    });
+
+  appPromise.catch((error) => {
+    console.error('[MaisClientes] Falha ao iniciar:', error);
+    process.exit(1);
+  });
+
+  rootApp.use(async (req, res, next) => {
+    try {
+      const app = resolvedApp ?? (await appPromise);
+      return app(req, res, next);
+    } catch (error) {
+      next(error);
+    }
+  });
 
   const listen = (port: number): void => {
-    const server = app.listen(port, '0.0.0.0', () => {
+    const server = rootApp.listen(port, '0.0.0.0', () => {
       const address = server.address();
       const activePort = typeof address === 'object' && address ? address.port : port;
 

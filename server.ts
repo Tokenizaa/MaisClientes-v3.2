@@ -11,8 +11,21 @@ import { EXPORTABLE_FIELDS, type PlaceRecord, type ScrapeJob, type WebIntelligen
 import { BRAZILIAN_STATES, POPULAR_CATEGORIES } from './src/shared/brazilLocations.js';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Browser, Page } from 'puppeteer-core';
+import JSZip from 'jszip';
 import { extractPlaceDetails } from './src/server/scraper/extractor.ts';
-import { parseSearchLocationFallback, extractSourcePlaceId } from './src/server/scraper/normalizer.ts';
+import {
+  parseSearchLocationFallback,
+  extractSourcePlaceId,
+  normalizeAddress,
+  normalizePhone,
+  normalizeWebsite,
+  normalizeCategory,
+  normalizeRating,
+  normalizeReviewCount,
+  extractCoordinates,
+  parseAddressComponents,
+  cleanText,
+} from './src/server/scraper/normalizer.ts';
 import { connectScraperBrowser, testRemoteBrowserConnection } from './src/server/scraper/browser.ts';
 import { writeAuditLog, listAuditLogs } from './src/server/audit-log.ts';
 import { crawlCompanyWebsite, generateWebIntelligence } from './src/server/web-intelligence.ts';
@@ -840,46 +853,61 @@ class Store {
   async initialize(): Promise<void> {
     const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
     const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
+    const isProduction = process.env.VERCEL === '1' || process.env.NODE_ENV === 'production';
+
     if (!url || !key) {
-      if (process.env.VERCEL === '1' || process.env.NODE_ENV === 'production') {
-        console.warn('[Store] SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY não configurados; iniciando sem persistência.');
+      if (isProduction) {
+        throw new Error('Configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY na Vercel.');
       }
       return;
     }
 
-    this.supabase = createClient(url, key, {
+    const client = createClient(url, key, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
 
-    // Carregar estado do Supabase de forma tolerante a falhas: se o edge
-    // runtime não conseguir alcançar o Supabase, inicia com estado vazio
-    // em vez de derrubar toda a aplicação.
     try {
-      const { data, error } = await this.supabase
+      const appStatePromise = client
         .from('app_state')
         .select('state')
         .eq('id', 'main')
         .maybeSingle();
-      if (error) {
-        console.warn('[Store] Falha ao carregar app_state do Supabase:', error.message);
-      } else if (data?.state && typeof data.state === 'object') {
+
+      // Prevent late rejection if the dev timeout wins the race
+      Promise.resolve(appStatePromise).catch(() => {});
+
+      const { data, error } = isProduction
+        ? await appStatePromise
+        : await Promise.race([
+            appStatePromise,
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('Supabase connection timeout (1000ms)')), 1000)
+            ),
+          ]);
+
+      if (error) throw new Error(`Falha ao carregar dados do Supabase: ${error.message}`);
+
+      this.supabase = client;
+
+      if (data?.state && typeof data.state === 'object') {
         this.state = { ...getInitialStore(), ...(data.state as StoreState) };
       } else {
+        // A new production database starts empty; never publish demo accounts or fake lead records.
         this.state = {
-          users: [], jobs: [], places: [], projects: [], categories: [],
-          credentials: [], logs: [], settings: {},
+          users: [],
+          jobs: [],
+          places: [],
+          projects: [],
+          categories: [],
+          credentials: [],
+          logs: [],
+          settings: {},
         };
       }
-    } catch (err: any) {
-      console.warn('[Store] Não foi possível conectar ao Supabase na inicialização:', err?.message || err);
-      this.state = {
-        users: [], jobs: [], places: [], projects: [], categories: [],
-        credentials: [], logs: [], settings: {},
-      };
-    }
 
-    // Hydrate relational places (tolerante a falhas de rede)
-    try {
+      // The relational places table is the source of truth. app_state is a
+      // compatibility snapshot and can lag behind successful relational inserts.
+      // Hydrate every page before serving leads or doing in-memory comparisons.
       const relationalPlaces: PlaceRecord[] = [];
       for (let offset = 0; ; offset += 500) {
         const { data: placeRows, error: placesError } = await this.supabase
@@ -887,36 +915,33 @@ class Store {
           .select('*')
           .order('collected_at', { ascending: false })
           .range(offset, offset + 499);
-        if (placesError) {
-          console.warn('[Store] Falha ao carregar places do Supabase:', placesError.message);
-          break;
-        }
+        if (placesError) throw new Error('Falha ao carregar estabelecimentos do banco: ' + placesError.message);
         relationalPlaces.push(...((placeRows || []) as unknown as PlaceRecord[]));
         if (!placeRows || placeRows.length < 500) break;
       }
-      if (relationalPlaces.length > 0) {
-        this.state.places = relationalPlaces;
-        const currentPlaces = this.state.places || [];
-        const deduplicatedPlaces = deduplicatePlaceSnapshot(currentPlaces);
-        if (deduplicatedPlaces.length !== currentPlaces.length) {
-          console.warn(`[Store] Removendo ${currentPlaces.length - deduplicatedPlaces.length} duplicidade(s) do snapshot local de estabelecimentos.`);
-          this.state.places = deduplicatedPlaces;
-        }
+      this.state.places = relationalPlaces;
+
+      const currentPlaces = this.state.places || [];
+      const deduplicatedPlaces = deduplicatePlaceSnapshot(currentPlaces);
+      if (deduplicatedPlaces.length !== currentPlaces.length) {
+        console.warn(`[Store] Removendo ${currentPlaces.length - deduplicatedPlaces.length} duplicidade(s) do snapshot local de estabelecimentos.`);
+        this.state.places = deduplicatedPlaces;
+        // Keep startup read-only. A cold-start deduplication must never enqueue
+        // a full app_state + relational-table rewrite before API routes are ready.
       }
     } catch (err: any) {
-      console.warn('[Store] Falha ao hidratar places do Supabase:', err?.message || err);
+      if (isProduction) {
+        throw err;
+      }
+      this.supabase = null;
+      console.warn(
+        `[Store] Supabase inacessível em desenvolvimento (${err?.message || err}); usando armazenamento local (${STORE_FILE}).`
+      );
     }
   }
 
   async flush(): Promise<void> {
-    // Best-effort: nunca lança exceção. Se o store file não puder ser gravado
-    // (edge runtime do Vercel) ou o Supabase não estiver disponível, ignora
-    // silenciosamente para não derrubar requisições de saúde/leitura.
-    try {
-      await this.pendingWrite;
-    } catch {
-      // Ignorar falhas de gravação persistente em ambientes serverless.
-    }
+    await this.pendingWrite;
   }
 
   private load(): StoreState {
@@ -1298,7 +1323,6 @@ class Store {
         total_errors: job.total_errors, current_step: job.current_step ?? null,
         heartbeat_at: job.heartbeat_at ?? null,
         created_at: job.created_at, completed_at: job.completed_at ?? null,
-        source: job.source ?? null,
       };
 
       let { error: jobError } = await client.from('scrape_jobs').upsert(jobRow, { onConflict: 'id' });
@@ -1401,7 +1425,6 @@ class Store {
           heartbeat_at: item.heartbeat_at ?? null,
           created_at: item.created_at,
           completed_at: item.completed_at ?? null,
-          source: item.source ?? null,
         }));
 
         let { error } = await client.from('scrape_jobs').upsert(jobRows, { onConflict: 'id' });
@@ -1720,7 +1743,7 @@ async function executeScrapeJob(
     }));
 
     const searchQuery = `${segment} ${location}`.trim();
-    let page: Page | null = null;
+    let page!: Page;
     const openSearchPage = async (): Promise<void> => {
       const activeBrowser = browser ?? await ensureBrowser();
       page = await activeBrowser.newPage();
@@ -1793,7 +1816,7 @@ async function executeScrapeJob(
 
       let links: string[];
       try {
-        links = await page!.evaluate(() =>
+        links = await page.evaluate(() =>
           Array.from(document.querySelectorAll('a[href*="/maps/place/"]'))
             .map((element) => (element as HTMLAnchorElement).href)
             .filter((href): href is string => Boolean(href) && href.includes('/maps/place/'))
@@ -1873,7 +1896,7 @@ async function executeScrapeJob(
           await updateProgress(`Salvo: ${place.name || 'Estabelecimento sem nome'} (${job.total_collected}/${limit})`);
         } catch (error: any) {
           const message = error instanceof Error ? error.message : String(error ?? 'Erro desconhecido');
-          const browserUnavailable = /connection closed|target closed|detached frame|session closed|websocket|browser.*disconnect|protocol error|cannot find context|execution context.*destroyed/i.test(message);
+          const browserUnavailable = /connection closed|target closed|session closed|websocket|browser.*disconnect|protocol error|cannot find context|execution context.*destroyed/i.test(message);
           if (stage !== 'extraction') throw error;
           if (await store.isJobCancellationRequested(jobId, userId)) {
             cancelled = true;
@@ -1915,7 +1938,7 @@ async function executeScrapeJob(
               continue;
             } catch (retryError: any) {
               const retryMessage = retryError instanceof Error ? retryError.message : String(retryError ?? 'Erro desconhecido');
-              const retryBrowserUnavailable = /connection closed|target closed|detached frame|session closed|websocket|browser.*disconnect|protocol error|cannot find context|execution context.*destroyed/i.test(retryMessage);
+              const retryBrowserUnavailable = /connection closed|target closed|session closed|websocket|browser.*disconnect|protocol error|cannot find context|execution context.*destroyed/i.test(retryMessage);
               await audit(browserUnavailable ? 'browser_disconnected' : 'place_extraction_failed', 'error', retryMessage, {
                 url: item.key, retryable: false,
                 error_name: retryError instanceof Error ? retryError.name : typeof retryError,
@@ -1955,7 +1978,7 @@ async function executeScrapeJob(
 
       if (job.total_collected >= limit || cancelled || pauseReason) break;
       try {
-        const beforeScroll = await page!.evaluate((selector) => {
+        const beforeScroll = await page.evaluate((selector) => {
           const feed = document.querySelector(selector) as HTMLElement | null;
           const links = Array.from(document.querySelectorAll('a[href*="/maps/place/"]')) as HTMLAnchorElement[];
           if (feed) feed.scrollTo({ top: feed.scrollHeight, behavior: 'instant' as ScrollBehavior });
@@ -1970,7 +1993,7 @@ async function executeScrapeJob(
   
         // Google Maps uses infinite scrolling. Wait for actual feed growth or a
         // changed tail result; a fixed sleep alone can miss delayed pagination.
-        await page!.waitForFunction((selector, previous) => {
+        await page.waitForFunction((selector, previous) => {
           const feed = document.querySelector(selector) as HTMLElement | null;
           const links = Array.from(document.querySelectorAll('a[href*="/maps/place/"]')) as HTMLAnchorElement[];
           const visibleText = (document.body?.innerText || '').toLocaleLowerCase();
@@ -1996,7 +2019,7 @@ async function executeScrapeJob(
         });
         await new Promise((resolve) => setTimeout(resolve, 500));
   
-        const afterScroll = await page!.evaluate((selector) => {
+        const afterScroll = await page.evaluate((selector) => {
           const feed = document.querySelector(selector) as HTMLElement | null;
           const links = Array.from(document.querySelectorAll('a[href*="/maps/place/"]')) as HTMLAnchorElement[];
           return {
@@ -2115,7 +2138,8 @@ async function executeScrapeJob(
     await store.persistScrapeProgress(job, jobLease || undefined).catch(() => {});
   } finally {
     if (leaseRenewal) clearInterval(leaseRenewal);
-    await (browser as Browser | null)?.close().catch(() => {});
+    const closingBrowser = browser as Browser | null;
+    await closingBrowser?.close().catch(() => {});
     activeScrapeJobs.delete(jobId);
     if (jobLease) await releaseScrapeJobLease(job, jobLease);
   }
@@ -2123,7 +2147,18 @@ async function executeScrapeJob(
 
 
 export async function createApp() {
-  await store.initialize();
+  const storeInitPromise = store.initialize();
+  const isProdStatic =
+    process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve(__dirname, 'dist'));
+  const vitePromise = isProdStatic
+    ? Promise.resolve(null)
+    : import('vite').then(({ createServer: createViteServer }) =>
+        createViteServer({
+          server: { middlewareMode: true },
+          appType: 'spa',
+        })
+      );
+  const [, vite] = await Promise.all([storeInitPromise, vitePromise]);
   const app = express();
 
   // Do not gate every HTTP response on the shared persistence queue.
@@ -2132,6 +2167,19 @@ export async function createApp() {
   
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
+  // CORS for browser console scraper (google.com/maps) & unpacked browser extension
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const origin = req.header('Origin');
+    res.setHeader('Access-Control-Allow-Origin', origin || '*');
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept, X-MapScrape-Provisioning-Token');
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    next();
+  });
 
   // Request logger for API calls
   app.use((req, res, next) => {
@@ -2346,17 +2394,15 @@ export async function createApp() {
     }
   });
 
-  // Public liveness/readiness endpoint. Never fails due to local store file
-  // or Supabase connectivity; reports degraded only on hard errors.
+  // Public liveness/readiness endpoint. Store initialization fails fast when Supabase is unavailable.
   app.get('/api/v1/health', async (_req: Request, res: Response) => {
     try {
-      // flush é best-effort: não derruba o health se o store file não puder ser gravado.
-      await store.flush().catch(() => {});
+      await store.flush();
       return res.setHeader('Cache-Control', 'no-store').status(200).json({
         status: 'ok',
         service: 'mapscrape-api',
         apiVersion: 'v1',
-        database: (store as any).supabase ? 'connected' : 'unavailable',
+        database: 'connected',
         timestamp: new Date().toISOString(),
       });
     } catch {
@@ -2405,12 +2451,10 @@ export async function createApp() {
 
   app.post('/api/v1/jobs', async (req: Request, res: Response) => {
     try {
-      const { segment, location, limit, projectName, categoryName, source } = req.body;
+      const { segment, location, limit, projectName, categoryName } = req.body;
       if (!segment || !location) {
         return res.status(400).json({ error: 'Segmento e Localização são campos obrigatórios.' });
       }
-
-      const jobSource = source === 'browser_extension' ? 'browser_extension' : 'remote';
 
       const user = resolveUserFromRequest(req);
       if (!user) return res.status(401).json({ error: 'Autenticação necessária.' });
@@ -2539,41 +2583,43 @@ export async function createApp() {
         };
         state.categories.unshift(category);
       }
+      const rawSource = String(req.body.source || '').trim();
+      const jobSource: 'server_browserless' | 'client_browser' | 'browser_extension' =
+        rawSource === 'browser_extension' || rawSource === 'client_browser'
+          ? rawSource
+          : 'server_browserless';
+
       const newJob: ScrapeJob = {
         id: jobId, user_id: userId,
         segment: String(segment).trim(), project_name: project.name,
         project_id: project.id, category_id: category.id,
         location: String(location).trim(), limit_requested: numLimit,
-        status: jobSource === 'browser_extension' ? 'running' : 'running',
+        status: 'running',
+        source: jobSource,
         status_message: jobSource === 'browser_extension'
-          ? 'Job criado. Aguardando inicialização da extensão do navegador...'
-          : `Meta de ${numLimit} novos contatos. Iniciando coleta...`,
+          ? `Meta de ${numLimit} novos contatos. Aguardando coleta pela extensão do navegador...`
+          : jobSource === 'client_browser'
+            ? `Meta de ${numLimit} novos contatos. Aguardando execução do script no Google Maps...`
+            : `Meta de ${numLimit} novos contatos. Iniciando coleta...`,
         total_found: 0, total_collected: 0, total_duplicates: 0, total_errors: 0,
         current_step: jobSource === 'browser_extension'
-          ? 'Pronto para coleta via extensão.'
-          : 'Iniciando navegador...',
+          ? 'Aguardando extensão do navegador...'
+          : jobSource === 'client_browser'
+            ? 'Aguardando script no navegador...'
+            : 'Iniciando navegador...',
         heartbeat_at: new Date().toISOString(), created_at: new Date().toISOString(),
-        source: jobSource,
       };
       state.jobs.unshift(newJob);
       await store.persistScrapeProgress(newJob);
 
-      // Quando a origem é a extensão do navegador, não inicia o scraping remoto.
-      // A extensão executa a coleta no navegador do usuário e envia via
-      // POST /api/v1/scrape/collect. O frontend faz polling do status.
-      if (jobSource === 'browser_extension') {
-        return res.status(201).json({
-          data: { jobId, job: newJob },
-          jobId,
-          message: 'Job criado. Inicie a coleta pela extensão do navegador.',
-        });
-      }
-
-      // Start the direct scraping pipeline: scrape, deduplicate, save
-      if (process.env.VERCEL === '1') {
-        waitUntil(executeScrapeJob(jobId, String(segment).trim(), String(location).trim(), numLimit, userId));
-      } else {
-        void executeScrapeJob(jobId, String(segment).trim(), String(location).trim(), numLimit, userId);
+      // Start the server-side Browserless pipeline ONLY when source is server_browserless.
+      // Client-side console scraping and browser extension jobs ingest leads via POST /api/v1/scrape/collect.
+      if (jobSource === 'server_browserless') {
+        if (process.env.VERCEL === '1') {
+          waitUntil(executeScrapeJob(jobId, String(segment).trim(), String(location).trim(), numLimit, userId));
+        } else {
+          void executeScrapeJob(jobId, String(segment).trim(), String(location).trim(), numLimit, userId);
+        }
       }
 
       return res.status(201).json({
@@ -2583,6 +2629,261 @@ export async function createApp() {
       });
     } catch (err: any) {
       return res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Update job status (used by browser extension & client-side browser scraping)
+  app.patch('/api/v1/jobs/:id', async (req: Request, res: Response) => {
+    try {
+      const user = resolveUserFromRequest(req);
+      if (!user) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+      const state = store.getState();
+      const job = state.jobs.find((j) => j.id === req.params.id && j.user_id === user.id);
+      if (!job) return res.status(404).json({ error: 'Coleta não encontrada.' });
+
+      const { status, status_message, current_step } = req.body || {};
+      const allowedStatuses = new Set(['running', 'completed', 'partial', 'stopped', 'failed']);
+      if (typeof status === 'string' && allowedStatuses.has(status)) {
+        job.status = status as ScrapeJob['status'];
+        if (status !== 'running' && !job.completed_at) {
+          job.completed_at = new Date().toISOString();
+        }
+      }
+      if (typeof status_message === 'string' && status_message.trim()) {
+        job.status_message = status_message.trim().slice(0, 500);
+      }
+      if (typeof current_step === 'string' && current_step.trim()) {
+        job.current_step = current_step.trim().slice(0, 200);
+      }
+      job.heartbeat_at = new Date().toISOString();
+      await store.persistScrapeProgress(job);
+
+      return res.json({ success: true, data: job });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Falha ao atualizar status da coleta.' });
+    }
+  });
+
+  // Ingest places collected by client-side browser script or Chrome developer extension
+  app.post('/api/v1/scrape/collect', async (req: Request, res: Response) => {
+    try {
+      const user = resolveUserFromRequest(req);
+      if (!user) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+      const { jobId, segment, location, places: rawPlaces, completed } = req.body || {};
+      if (!Array.isArray(rawPlaces)) {
+        return res.status(400).json({ error: 'Lista de estabelecimentos (places) inválida.' });
+      }
+
+      const state = store.getState();
+      let job = jobId
+        ? state.jobs.find((j) => j.id === jobId && j.user_id === user.id)
+        : undefined;
+
+      if (!job) {
+        const fallbackSegment = String(segment || 'Google Maps').trim();
+        const fallbackLocation = String(location || 'Brasil').trim();
+        const newJobId = jobId && typeof jobId === 'string'
+          ? jobId
+          : `job_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+        job = {
+          id: newJobId,
+          user_id: user.id,
+          segment: fallbackSegment,
+          project_name: `${fallbackSegment} · ${fallbackLocation}`,
+          location: fallbackLocation,
+          limit_requested: Math.max(rawPlaces.length, 20),
+          status: 'running',
+          source: 'browser_extension',
+          status_message: 'Recebendo contatos coletados pelo navegador...',
+          total_found: 0,
+          total_collected: 0,
+          total_duplicates: 0,
+          total_errors: 0,
+          current_step: 'Salvando contatos...',
+          heartbeat_at: new Date().toISOString(),
+          created_at: new Date().toISOString(),
+        };
+        state.jobs.unshift(job);
+        await store.persistScrapeProgress(job);
+      }
+
+      const locationFallback = parseSearchLocationFallback(String(location || job.location || ''));
+      let jobLease: ScrapeJobLease | null = null;
+      try {
+        jobLease = await claimScrapeJobLease(job);
+      } catch {
+        jobLease = { token: 'local', generation: 1 };
+      }
+
+      let batchSaved = 0;
+      let batchDuplicates = 0;
+
+      try {
+        for (const item of rawPlaces) {
+          if (!item || typeof item !== 'object') continue;
+          const rawName = cleanText(String(item.name || ''));
+          if (!rawName || !isValidMapsBusinessName(rawName)) continue;
+
+          const rawUrl = String(item.maps_url || item.source_url || '').trim();
+          const normalizedUrl = normalizeMapsPlaceUrl(rawUrl);
+          const sourcePlaceId = extractSourcePlaceId(rawUrl) || (item.source_place_id ? String(item.source_place_id).trim() : null);
+          const rawAddress = normalizeAddress(String(item.address || ''));
+          const addrParts = parseAddressComponents(rawAddress);
+          const coords = extractCoordinates(rawUrl);
+
+          const place: PlaceRecord = {
+            id: `place_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
+            job_id: job.id,
+            name: rawName,
+            category: normalizeCategory(String(item.category || segment || job.segment || '')),
+            address: rawAddress || String(location || job.location || ''),
+            neighborhood: cleanText(String(item.neighborhood || addrParts.neighborhood || '')),
+            phone: normalizePhone(String(item.phone || '')),
+            website: normalizeWebsite(String(item.website || '')),
+            rating: normalizeRating(String(item.rating || '')),
+            review_count: normalizeReviewCount(String(item.review_count || '')),
+            price_range: cleanText(String(item.price_range || '')),
+            opening_hours: cleanText(String(item.opening_hours || '')),
+            business_status: cleanText(String(item.business_status || 'OPERATIONAL')),
+            latitude: String(item.latitude || coords.latitude || ''),
+            longitude: String(item.longitude || coords.longitude || ''),
+            maps_url: rawUrl,
+            description: cleanText(String(item.description || '')),
+            services_attributes: cleanText(String(item.services_attributes || '')),
+            photos: cleanText(String(item.photos || '')),
+            videos: '',
+            logo_url: '',
+            social_links: '',
+            reviews: '[]',
+            review_topics: '[]',
+            additional_attributes: '{}',
+            media_items: '[]',
+            plus_code: '',
+            postal_code: cleanText(String(item.postal_code || addrParts.postal_code || '')),
+            country: cleanText(String(item.country || addrParts.country || 'Brasil')),
+            city: cleanText(String(item.city || addrParts.city || locationFallback.city || '')),
+            state: cleanText(String(item.state || addrParts.state || locationFallback.state || '')),
+            source_place_id: cleanText(sourcePlaceId || ''),
+            source_url: normalizedUrl || rawUrl,
+            collected_at: new Date().toISOString(),
+          };
+          if (job.project_id) (place as any).project_id = job.project_id;
+          if (job.category_id) (place as any).category_id = job.category_id;
+
+          if (jobLease) {
+            const outcome = await store.persistScrapedPlace(job, place, sourcePlaceId, normalizedUrl || rawUrl, jobLease);
+            if (outcome === 'saved') {
+              state.places.push(place);
+              batchSaved += 1;
+            } else {
+              batchDuplicates += 1;
+            }
+          } else {
+            // Fallback local deduplication if lease unavailable
+            const duplicate = state.places.some((existing) =>
+              (sourcePlaceId && existing.source_place_id?.toLowerCase() === sourcePlaceId.toLowerCase()) ||
+              (normalizedUrl && [existing.source_url, existing.maps_url].some((u) => normalizeMapsPlaceUrl(u || '') === normalizedUrl)) ||
+              (place.name && place.address && existing.name.trim().toLowerCase() === place.name.trim().toLowerCase() &&
+                existing.address.trim().toLowerCase() === place.address.trim().toLowerCase())
+            );
+            job.total_found += 1;
+            if (duplicate) {
+              job.total_duplicates += 1;
+              batchDuplicates += 1;
+            } else {
+              state.places.push(place);
+              job.total_collected += 1;
+              batchSaved += 1;
+            }
+          }
+        }
+
+        if (completed === true || job.total_collected >= job.limit_requested) {
+          job.status = 'completed';
+          job.completion_reason = 'target_reached';
+          job.completed_at = new Date().toISOString();
+          job.current_step = 'Concluído';
+          job.status_message = `Coleta concluída via navegador! ${job.total_collected} novos contatos salvos (${job.total_duplicates} duplicados ignorados).`;
+        } else {
+          job.current_step = `Recebidos ${job.total_collected}/${job.limit_requested} novos contatos...`;
+          job.status_message = `Coleta em andamento: ${job.total_collected} novos contatos salvos.`;
+        }
+        job.heartbeat_at = new Date().toISOString();
+        await store.persistScrapeProgress(job, jobLease || undefined);
+      } finally {
+        if (jobLease) await releaseScrapeJobLease(job, jobLease).catch(() => {});
+      }
+
+      return res.json({
+        success: true,
+        jobId: job.id,
+        collected: batchSaved,
+        duplicates: batchDuplicates,
+        total_collected: job.total_collected,
+        total_duplicates: job.total_duplicates,
+        job,
+      });
+    } catch (err: any) {
+      console.error('[ScrapeCollect] Erro ao salvar contatos do navegador:', err);
+      return res.status(500).json({ error: err.message || 'Falha ao salvar contatos coletados.' });
+    }
+  });
+
+  // Download unpacked Chrome/Edge/Brave Developer Mode Extension as a ready-to-use .zip
+  app.get('/api/v1/extension/download', async (req: Request, res: Response) => {
+    try {
+      const extDir = path.resolve(__dirname, 'browser-extension');
+      if (!fs.existsSync(extDir)) {
+        return res.status(404).json({ error: 'Arquivos da extensão não encontrados no servidor.' });
+      }
+
+      const forwardedProto = (req.header('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+      const host = (req.header('x-forwarded-host') || req.get('host') || 'localhost:3000').split(',')[0].trim();
+      const detectedOrigin = `${forwardedProto}://${host}`;
+
+      const zip = new JSZip();
+      const folder = zip.folder('mapscrape-extension');
+      if (!folder) throw new Error('Falha ao criar pacote ZIP.');
+
+      const addDirToZip = (currentDir: string, zipFolder: JSZip) => {
+        const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (entry.name.startsWith('.')) continue;
+          const fullPath = path.join(currentDir, entry.name);
+          if (entry.isDirectory()) {
+            const sub = zipFolder.folder(entry.name);
+            if (sub) addDirToZip(fullPath, sub);
+          } else {
+            let content: Buffer | string = fs.readFileSync(fullPath);
+            // Pre-configure default API_BASE to this deployment's origin
+            if (entry.name === 'config.js') {
+              content = `// Auto-configurado ao baixar da plataforma MapScrape\nvar MAPSCRAPE_DEFAULT_API_BASE = ${JSON.stringify(detectedOrigin)};\n`;
+            }
+            zipFolder.file(entry.name, content);
+          }
+        }
+      };
+
+      addDirToZip(extDir, folder);
+
+      // Ensure config.js exists inside the zip even if not yet on disk
+      if (!fs.existsSync(path.join(extDir, 'config.js'))) {
+        folder.file(
+          'config.js',
+          `// Auto-configurado ao baixar da plataforma MapScrape\nvar MAPSCRAPE_DEFAULT_API_BASE = ${JSON.stringify(detectedOrigin)};\n`
+        );
+      }
+
+      const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="mapscrape-extension.zip"');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).send(zipBuffer);
+    } catch (err: any) {
+      console.error('[ExtensionDownload] Erro ao gerar ZIP:', err);
+      return res.status(500).json({ error: err.message || 'Falha ao gerar pacote da extensão.' });
     }
   });
 
@@ -2634,66 +2935,6 @@ export async function createApp() {
     }
   });
 
-  // PATCH /api/v1/jobs/:id - Atualiza status de um job (usado pela extensão do navegador)
-  app.patch('/api/v1/jobs/:id', async (req: Request, res: Response) => {
-    try {
-      const user = resolveUserFromRequest(req);
-      if (!user) return res.status(401).json({ error: 'Autenticação necessária.' });
-
-      const body = req.body as {
-        status?: string;
-        status_message?: string;
-        total_collected?: number;
-        total_duplicates?: number;
-        total_errors?: number;
-        current_step?: string;
-      };
-      const jobId = req.params.id;
-
-      const state = store.getState();
-      const existingJob = state.jobs.find((j) => j.id === jobId && j.user_id === user.id);
-      if (!existingJob) {
-        return res.status(404).json({ error: 'Coleta não encontrada.' });
-      }
-
-      const updateData: Record<string, unknown> = {};
-      if (body.status !== undefined) updateData.status = body.status;
-      if (body.status_message !== undefined) updateData.status_message = body.status_message;
-      if (body.total_collected !== undefined) updateData.total_collected = body.total_collected;
-      if (body.total_duplicates !== undefined) updateData.total_duplicates = body.total_duplicates;
-      if (body.total_errors !== undefined) updateData.total_errors = body.total_errors;
-      if (body.current_step !== undefined) updateData.current_step = body.current_step;
-      updateData.heartbeat_at = new Date().toISOString();
-      if (body.status && body.status !== 'running') {
-        updateData.completed_at = new Date().toISOString();
-      }
-
-      // Atualizar snapshot local
-      Object.assign(existingJob, updateData);
-      await store.persistScrapeProgress(existingJob);
-
-      // Sincronizar com banco relacional (Supabase)
-      const db = (store as any).supabase;
-      if (db) {
-        const { error: dbError } = await db
-          .from('scrape_jobs')
-          .update(updateData)
-          .eq('id', jobId)
-          .eq('user_id', user.id);
-        if (dbError) return res.status(500).json({ error: dbError.message });
-      }
-
-      return res.setHeader('Cache-Control', 'no-store').json({
-        success: true,
-        jobId,
-        data: existingJob,
-      });
-    } catch (err: any) {
-      console.error('[Jobs] Failed to patch job:', err?.message || err);
-      return res.status(500).json({ error: 'Não foi atualizar o job.' });
-    }
-  });
-
   app.delete('/api/v1/jobs/:id', (req: Request, res: Response) => {
     try {
       const user = resolveUserFromRequest(req);
@@ -2732,12 +2973,7 @@ export async function createApp() {
       const { jobId, query, category, sortBy = 'collected_at', sortOrder = 'desc', offset = '0', limit = '25' } = req.query;
 
       let visiblePlaces: PlaceRecord[];
-      let associations: Array<{ place_id: string; job_id: string }> | null = null;
-      try {
-        associations = await store.getUserPlaceAssociations(user.id);
-      } catch {
-        associations = null; // Sem Supabase: usa fallback baseado nos jobs do usuário
-      }
+      const associations = await store.getUserPlaceAssociations(user.id);
       if (associations) {
         const requestedJobId = typeof jobId === 'string' ? jobId.trim() : '';
         const visiblePlaceIds = new Set(
@@ -3512,12 +3748,7 @@ export async function createApp() {
       return state.places;
     }
 
-    let associations: Array<{ place_id: string; job_id: string }> | null = null;
-    try {
-      associations = await store.getUserPlaceAssociations(user.id);
-    } catch {
-      associations = null;
-    }
+    const associations = await store.getUserPlaceAssociations(user.id);
     if (associations && associations.length > 0) {
       const visiblePlaceIds = new Set(
         associations
@@ -3969,154 +4200,6 @@ export async function createApp() {
   });
 
   // =========================================================================
-  // 10.5. COLETA CLIENT-SIDE / EXTENSÃO (/api/v1/scrape/collect)
-  // Recebe lotes de lugares coletados pelo navegador do usuário (extensão ou client-side).
-  // =========================================================================
-
-  app.post('/api/v1/scrape/collect', async (req: Request, res: Response) => {
-    try {
-      const user = resolveUserFromRequest(req);
-      if (!user) return res.status(401).json({ error: 'Autenticação necessária.' });
-
-      const body = req.body as {
-        jobId?: string;
-        segment?: string;
-        location?: string;
-        places?: Array<{
-          id?: string;
-          name: string;
-          category?: string;
-          address?: string;
-          phone?: string;
-          website?: string;
-          rating?: string;
-          review_count?: string;
-          city?: string;
-          state?: string;
-          source_url?: string;
-          maps_url?: string;
-        }>;
-      };
-
-      if (!body.jobId) return res.status(400).json({ error: 'jobId é obrigatório.' });
-      if (!body.places || !Array.isArray(body.places) || body.places.length === 0) {
-        return res.status(400).json({ error: 'Nenhum lugar para coletar.' });
-      }
-
-      // Verificar se o job existe e pertence ao usuário
-      const state = store.getState();
-      const job = state.jobs.find((j) => j.id === body.jobId && j.user_id === user.id);
-      if (!job) return res.status(404).json({ error: 'Coleta não encontrada.' });
-
-      const now = new Date().toISOString();
-      const saved: any[] = [];
-      const db = (store as any).supabase;
-
-      for (const place of body.places) {
-        const placeId = place.id || `place_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-        const placeRecord = {
-          id: placeId,
-          job_id: body.jobId,
-          user_id: user.id,
-          segment: body.segment || job.segment || '',
-          name: place.name || 'Estabelecimento',
-          category: place.category || job.segment || '',
-          address: place.address || '',
-          phone: place.phone || '',
-          website: place.website || '',
-          rating: place.rating || '',
-          review_count: place.review_count || '',
-          city: place.city || '',
-          state: place.state || '',
-          collected_at: now,
-          source_url: place.source_url || '',
-          maps_url: place.maps_url || '',
-          source_place_id: '',
-        };
-
-        if (db) {
-          const { error: insertError } = await db.from('places').insert(placeRecord);
-          if (insertError) continue;
-        } else {
-          const fullPlace: PlaceRecord = {
-            id: placeId,
-            job_id: body.jobId,
-            name: place.name || 'Estabelecimento',
-            category: place.category || job.segment || '',
-            address: place.address || '',
-            phone: place.phone || '',
-            website: place.website || '',
-            rating: place.rating || '',
-            review_count: place.review_count || '',
-            price_range: '',
-            opening_hours: '',
-            business_status: '',
-            latitude: '',
-            longitude: '',
-            maps_url: place.maps_url || '',
-            description: '',
-            services_attributes: '',
-            neighborhood: undefined,
-            photos: undefined,
-            videos: undefined,
-            logo_url: undefined,
-            booking_url: undefined,
-            social_links: undefined,
-            reviews: undefined,
-            review_topics: undefined,
-            additional_attributes: undefined,
-            media_items: undefined,
-            plus_code: undefined,
-            postal_code: undefined,
-            country: undefined,
-            city: place.city || '',
-            state: place.state || '',
-            source_place_id: '',
-            source_url: place.source_url || '',
-            attributes: undefined,
-            accessibility_attributes: undefined,
-            next_opening_text: undefined,
-            next_open_day: undefined,
-            next_open_time: undefined,
-            visible_photos_count: undefined,
-            popular_times: undefined,
-            rating_distribution: undefined,
-            review_highlights: undefined,
-            field_status: undefined,
-            collected_at: now,
-          };
-          state.places.push(fullPlace);
-        }
-        saved.push({ id: placeId, ...place });
-      }
-
-      // Atualizar job com total coletado
-      if (db) {
-        await db.from('scrape_jobs').update({
-          total_collected: saved.length,
-          status_message: `Coleta client-side concluída: ${saved.length} estabelecimento(s) salvo(s).`,
-          current_step: 'Concluído',
-          heartbeat_at: now,
-        }).eq('id', body.jobId).eq('user_id', user.id);
-      } else {
-        job.total_collected = saved.length;
-        job.status_message = `Coleta client-side concluída: ${saved.length} estabelecimento(s) salvo(s).`;
-        job.current_step = 'Concluído';
-        job.heartbeat_at = now;
-        store.persist();
-      }
-
-      return res.status(201).json({
-        jobId: body.jobId,
-        collected: saved.length,
-        places: saved,
-      });
-    } catch (err: any) {
-      return res.status(500).json({ error: err instanceof Error ? err.message : 'Erro ao coletar lugares.' });
-    }
-  });
-
-  // =========================================================================
   // 11. BILLING / PAGBANK INTEGRATION (/api/v1/billing)
   // =========================================================================
 
@@ -4395,17 +4478,12 @@ export async function createApp() {
   // 11. VITE MIDDLEWARE / SPA STATIC HANDLER
   // =========================================================================
 
-  if (process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve(__dirname, 'dist'))) {
+  if (isProdStatic) {
     app.use(express.static(path.resolve(__dirname, 'dist')));
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.resolve(__dirname, 'dist/index.html'));
     });
-  } else {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
+  } else if (vite) {
     app.use(vite.middlewares);
   }
 

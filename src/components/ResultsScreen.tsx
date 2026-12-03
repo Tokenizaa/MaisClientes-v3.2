@@ -34,8 +34,7 @@ import {
   Code,
 } from 'lucide-react';
 import { PlaceRecord, ScrapeJob } from '../shared/types';
-import { BusinessIntelligenceSection } from './BusinessIntelligenceSection';
-import { LeadDetailsModal } from './LeadDetailsModal';
+import { LeadDetailsModal, LeadSheetTab } from './LeadDetailsModal';
 
 interface ResultsScreenProps {
   places: PlaceRecord[];
@@ -136,31 +135,12 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
   const [selectedPlace, setSelectedPlace] = useState<PlaceRecord | null>(null);
+  const [modalInitialTab, setModalInitialTab] = useState<LeadSheetTab>('resumo');
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [copiedDetails, setCopiedDetails] = useState(false);
-  const [expandedPlaceIds, setExpandedPlaceIds] = useState<Set<string>>(new Set());
-  const [activeModalTab, setActiveModalTab] = useState<'intel' | 'overview' | 'digital' | 'media' | 'fields' | 'json'>('intel');
-  const [fieldSearchFilter, setFieldSearchFilter] = useState('');
-  const [copiedFieldKey, setCopiedFieldKey] = useState<string | null>(null);
 
-  const toggleExpandPlace = (id: string) => {
-    setExpandedPlaceIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
-  };
-
-  const copyFieldValue = async (val: string, key: string) => {
-    try {
-      await navigator.clipboard.writeText(val);
-      setCopiedFieldKey(key);
-      setTimeout(() => setCopiedFieldKey(null), 2000);
-    } catch {}
+  const openLeadModal = (place: PlaceRecord, tab: LeadSheetTab = 'resumo') => {
+    setModalInitialTab(tab);
+    setSelectedPlace(place);
   };
 
   const [coverage, setCoverage] = useState<{
@@ -232,18 +212,6 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
       await navigator.clipboard.writeText(text);
       setCopiedId(id);
       setTimeout(() => setCopiedId(null), 2000);
-    } catch {}
-  };
-
-  const copyFullPlaceDetails = async () => {
-    if (!selectedPlace) return;
-    try {
-      const formatted = Object.entries(selectedPlace)
-        .map(([key, value]) => `${key}: ${value == null || value === '' ? '—' : String(value)}`)
-        .join('\n');
-      await navigator.clipboard.writeText(formatted);
-      setCopiedDetails(true);
-      setTimeout(() => setCopiedDetails(false), 2000);
     } catch {}
   };
 
@@ -549,7 +517,6 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
             const isSelected = selectedPlaceIds.has(place.id);
             const photoUrl = getFirstPhotoUrl(place);
             const videos = getVideoUrls(place);
-            const isExpanded = expandedPlaceIds.has(place.id);
 
             return (
               <article
@@ -558,10 +525,6 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
                   isSelected
                     ? 'border-blue-500 ring-2 ring-blue-500/20'
                     : 'border-slate-800 hover:border-slate-700'
-                } ${
-                  isExpanded
-                    ? 'col-span-1 md:col-span-2 lg:col-span-3 border-blue-500/50 bg-[#080f22] ring-1 ring-blue-500/30 shadow-2xl'
-                    : ''
                 }`}
               >
                 {/* Card Header Media */}
@@ -637,7 +600,7 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
                     <button
                       type="button"
                       data-testid="open-lead-modal-btn"
-                      onClick={() => setSelectedPlace(place)}
+                      onClick={() => openLeadModal(place, 'resumo')}
                       className="text-left group cursor-pointer w-full"
                     >
                       <h2 className="text-xl font-bold text-slate-100 group-hover:text-blue-400 transition-colors line-clamp-2 leading-snug">
@@ -716,7 +679,7 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
                     {/* Web Intelligence Preview / Score Badge */}
                     {place.web_intelligence ? (
                       <div
-                        onClick={() => setSelectedPlace(place)}
+                        onClick={() => openLeadModal(place, 'oportunidades')}
                         className="mt-3 p-2.5 rounded-xl bg-blue-950/40 border border-blue-500/30 flex items-center justify-between text-xs cursor-pointer hover:bg-blue-950/70 transition-all"
                       >
                         <div className="flex items-center gap-1.5 min-w-0">
@@ -733,11 +696,11 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
                       <div className="mt-3 flex items-center justify-between">
                         <button
                           type="button"
-                          onClick={() => setSelectedPlace(place)}
+                          onClick={() => openLeadModal(place, 'oportunidades')}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 border border-blue-500/20 text-[11px] font-semibold transition-colors cursor-pointer"
                         >
                           <Sparkles className="w-3 h-3 text-blue-400" />
-                          <span>{place.website ? 'Analisar Web Intelligence' : 'Qualificar Negócio'}</span>
+                          <span>Analisar Oportunidades IA</span>
                         </button>
                       </div>
                     )}
@@ -783,75 +746,15 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
                       )}
                       <button
                         type="button"
-                        onClick={() => setSelectedPlace(place)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer border ${
-                          isExpanded
-                            ? 'bg-blue-600 text-white border-blue-500 shadow-sm shadow-blue-600/30'
-                            : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 border-blue-500/30'
-                        }`}
-                        title={isExpanded ? 'Recolher inteligência comercial' : 'Abrir ficha e inteligência comercial'}
+                        onClick={() => openLeadModal(place, 'resumo')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-colors cursor-pointer shadow-sm"
                       >
-                        <Sparkles className="w-3.5 h-3.5 text-blue-400" />
-                        <span>{isExpanded ? 'Recolher BI' : 'Abrir inteligência'}</span>
-                        <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${isExpanded ? 'rotate-180' : ''}`} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedPlace(place)}
-                        className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold transition-colors cursor-pointer border border-slate-700"
-                      >
-                        Ver detalhes
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Abrir Ficha & Análise</span>
                       </button>
                     </div>
                   </div>
                 </div>
-
-                {/* Expanded Business Intelligence Section */}
-                {isExpanded && (
-                  <div className="border-t border-slate-800 bg-[#060c1c] p-4 sm:p-6 rounded-b-2xl animate-in fade-in duration-200">
-                    <div className="mb-4 flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
-                      <div className="flex items-center gap-2.5">
-                        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-500/20 text-blue-400 border border-blue-500/30">
-                          <Sparkles className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <h3 className="text-sm sm:text-base font-bold text-slate-100 flex items-center gap-2">
-                            <span>Inteligência Comercial Detalhada</span>
-                            {place.category && (
-                              <span className="text-xs text-slate-400 font-normal">· {place.category}</span>
-                            )}
-                          </h3>
-                          <p className="text-xs text-slate-400">
-                            Diagnóstico do negócio, maturidade digital, aderência comercial e perguntas de sondagem para o vendedor.
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedPlace(place)}
-                          className="text-xs font-semibold text-blue-400 hover:text-blue-300 underline underline-offset-4 cursor-pointer"
-                        >
-                          Abrir em modal amplo ↗
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedPlace(place)}
-                          className="text-xs font-medium text-slate-300 hover:text-white px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 cursor-pointer"
-                        >
-                          Recolher
-                        </button>
-                      </div>
-                    </div>
-                    <BusinessIntelligenceSection
-                      place={place}
-                      onAnalysisUpdated={(updated) => {
-                        onPlaceUpdated?.(updated);
-                      }}
-                      onOpenKanban={onGoToKanban}
-                    />
-                  </div>
-                )}
               </article>
             );
           })}
@@ -886,7 +789,6 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
               <tbody className="divide-y divide-slate-800/80 text-sm text-slate-300">
                 {places.map((place) => {
                   const isSelected = selectedPlaceIds.has(place.id);
-                  const isExpanded = expandedPlaceIds.has(place.id);
                   const videos = getVideoUrls(place);
 
                   return (
@@ -894,7 +796,7 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
                       <tr
                         className={`hover:bg-slate-800/60 transition-colors ${
                           isSelected ? 'bg-slate-800/40' : ''
-                        } ${isExpanded ? 'bg-slate-800/60' : ''}`}
+                        }`}
                       >
                       <td className="py-4 px-4 text-center">
                         <input
@@ -907,8 +809,8 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
                       <td className="py-4 px-4 font-semibold text-slate-100 max-w-[220px]">
                         <button
                           type="button"
-                          onClick={() => setSelectedPlace(place)}
-                          className="hover:text-blue-400 hover:underline text-left"
+                          onClick={() => openLeadModal(place, 'resumo')}
+                          className="hover:text-blue-400 hover:underline text-left cursor-pointer"
                         >
                           {place.name}
                         </button>
@@ -978,40 +880,25 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
                         </span>
                       </td>
                       <td className="py-4 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5">
-                          {place.web_intelligence ? (
-                            <button
-                              type="button"
-                              onClick={() => setSelectedPlace(place)}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-950/60 border border-blue-500/40 text-blue-300 font-mono text-xs font-bold hover:bg-blue-900/60 cursor-pointer"
-                            >
-                              <Sparkles className="w-3 h-3 text-blue-400" />
-                              <span>{place.web_intelligence.scores.overall_score} pts ({place.web_intelligence.scores.qualification_tier})</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setSelectedPlace(place)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800/80 hover:bg-slate-700 text-xs text-slate-300 border border-slate-700 cursor-pointer"
-                            >
-                              <Sparkles className="w-3 h-3 text-blue-400" />
-                              <span>{place.website ? 'Analisar' : 'Qualificar'}</span>
-                            </button>
-                          )}
-
+                        {place.web_intelligence ? (
                           <button
                             type="button"
-                            onClick={() => setSelectedPlace(place)}
-                            className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
-                              isExpanded
-                                ? 'bg-blue-600 text-white border-blue-500 shadow-xs'
-                                : 'bg-slate-800 text-slate-400 hover:text-slate-100 border-slate-700'
-                            }`}
-                            title={isExpanded ? 'Recolher análise comercial' : 'Abrir ficha e inteligência comercial'}
+                            onClick={() => openLeadModal(place, 'oportunidades')}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-950/60 border border-blue-500/40 text-blue-300 font-mono text-xs font-bold hover:bg-blue-900/60 cursor-pointer"
                           >
-                            <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${isExpanded ? 'rotate-180' : ''}`} />
+                            <Sparkles className="w-3 h-3 text-blue-400" />
+                            <span>{place.web_intelligence.scores.overall_score} pts ({place.web_intelligence.scores.qualification_tier})</span>
                           </button>
-                        </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => openLeadModal(place, 'oportunidades')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800/80 hover:bg-slate-700 text-xs text-slate-300 border border-slate-700 cursor-pointer"
+                          >
+                            <Sparkles className="w-3 h-3 text-blue-400" />
+                            <span>Analisar IA</span>
+                          </button>
+                        )}
                       </td>
                         <td className="py-4 px-4 text-center whitespace-nowrap">
                           {place.maps_url ? (
@@ -1029,45 +916,6 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
                           )}
                         </td>
                       </tr>
-
-                      {/* Inline Expanded Row */}
-                      {isExpanded && (
-                        <tr className="bg-[#060c1c] border-b border-slate-800">
-                          <td colSpan={11} className="p-4 sm:p-6">
-                            <div className="mb-4 flex items-center justify-between pb-3 border-b border-slate-800">
-                              <div className="flex items-center gap-2">
-                                <Sparkles className="w-4 h-4 text-blue-400" />
-                                <span className="text-sm font-bold text-slate-100">
-                                  Inteligência Comercial Detalhada · {place.name}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-3">
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedPlace(place)}
-                                  className="text-xs text-blue-400 hover:underline cursor-pointer"
-                                >
-                                  Abrir em modal amplo ↗
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedPlace(place)}
-                                  className="text-xs text-slate-400 hover:text-white px-2.5 py-1 rounded bg-slate-800 border border-slate-700 cursor-pointer"
-                                >
-                                  Recolher
-                                </button>
-                              </div>
-                            </div>
-                            <BusinessIntelligenceSection
-                              place={place}
-                              onAnalysisUpdated={(updated) => {
-                                onPlaceUpdated?.(updated);
-                              }}
-                              onOpenKanban={onGoToKanban}
-                            />
-                          </td>
-                        </tr>
-                      )}
                     </React.Fragment>
                   );
                 })}
@@ -1109,6 +957,7 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
       {selectedPlace && (
         <LeadDetailsModal
           place={selectedPlace}
+          initialTab={modalInitialTab}
           onClose={() => setSelectedPlace(null)}
           onPlaceUpdated={(updated) => {
             setSelectedPlace(updated);

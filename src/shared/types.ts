@@ -93,6 +93,7 @@ export interface ScrapeJob {
   total_duplicates: number;
   total_errors: number;
   current_step?: string;
+  source?: 'server_browserless' | 'client_browser' | 'browser_extension';
   /** @deprecated Historical jobs only. New jobs do not use search sessions. */
   search_session_id?: string;
   /** @deprecated Historical phase marker; new jobs do not use phases. */

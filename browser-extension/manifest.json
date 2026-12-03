@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "MapScrape Browser Extension",
-  "version": "1.0.0",
-  "description": "Coleta estabelecimentos do Google Maps diretamente no seu navegador para o MapScrape.",
+  "name": "MapScrape — Coletor Google Maps",
+  "version": "1.1.0",
+  "description": "Coleta estabelecimentos do Google Maps diretamente no seu navegador e envia para sua plataforma MapScrape (instalação em Modo Desenvolvedor).",
   "permissions": [
     "storage",
     "tabs",
@@ -12,8 +12,9 @@
   "host_permissions": [
     "https://www.google.com/maps/*",
     "https://maps.google.com/*",
-    "https://*.defesai.com.br/*",
-    "https://maisclientes-api.olfnetto.workers.dev/*"
+    "https://*/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
   ],
   "background": {
     "service_worker": "background.js"

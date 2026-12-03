@@ -285,26 +285,26 @@ export async function crawlCompanyWebsite(websiteUrl: string): Promise<WebsiteSc
 // GEMINI / COMMERCIAL ANALYSIS ENGINE
 // ============================================================================
 
-const COMMERCIAL_SOFTWARE_CONTEXT = `
-Soluções de gestão comercial e empresarial completas no Brasil, com foco em:
-1. ERP Integrado (Gestão Empresarial Completa):
-   - Módulos: Financeiro (contas a pagar/receber, conciliação bancária, fluxo de caixa diário e projetado), Compras, Controle de Estoque centralizado/multidepósito, Emissão Fiscal completa (NF-e, NFS-e, MDF-e, SPED Fiscal), DRE Gerencial.
-   - Ideal para: Empresas de médio/pequeno porte com operação administrativa, comércio geral, distribuidoras, indústrias leves.
-2. Varejo & PDV (Frente de Caixa Rápido):
-   - Módulos: PDV rápido e blindado, emissão de NFC-e/SAT, TEF integrado, controle de grade (cor/tamanho), etiquetas com código de barras, promoções, crediário próprio, fidelidade, integração com e-commerce e catálogo online.
-   - Ideal para: Lojas de roupas, calçados, autopeças, materiais de construção, mercados, conveniências.
-3. Food Service (Alimentação & Bares/Restaurantes):
-   - Módulos: Comanda eletrônica mobile/tablet para garçons, Gestão de Mesas em tempo real, KDS (Kitchen Display System), impressão de pedidos por setor (cozinha/bar), delivery integrado (WhatsApp/iFood), totem de autoatendimento, controle de insumos e ficha técnica com baixa de estoque automática.
-   - Ideal para: Restaurantes (à la carte e buffet/kg), bares, pubs, lanchonetes, pizzarias, hamburguerias, cafeterias.
-4. Atacado & Distribuição:
-   - Módulos: Força de vendas externa para representantes, tabelas de preço por perfil de cliente/região, separação de pedidos/WMS básico, romaneio e expedição, controle de lotes e validade.
-   - Ideal para: Distribuidoras, atacadistas, fabricantes com entrega direta.
-5. Serviços & Ordens de Serviço (OS):
-   - Módulos: Abertura e acompanhamento de OS, agendamento de atendimentos/técnicos, controle de peças e serviços aplicados, comissionamento de profissionais, contratos de manutenção recorrente.
-   - Ideal para: Oficinas mecânicas, centros automotivos, assistência técnica, pet shops/clínicas, empresas de instalação.
-6. Turismo, Parques & Lazer / Controle de Acesso:
-   - Módulos: Venda de ingressos/bilheteria, controle de catracas e acesso, consumo cashless por pulseira RFID, reservas e hospedagem.
-   - Ideal para: Parques, pousadas, hotéis, atrações turísticas, clubes de lazer.
+const DIGITAL_MARKETING_PORTFOLIO_CONTEXT = `
+Portfólio amplo de soluções digitais, presença online e marketing digital para empresas locais e regionais no Brasil:
+1. Criação ou Redesign de Site Próprio & Landing Pages de Alta Conversão:
+   - Escopo: Site institucional moderno e responsivo (mobile-first), páginas focadas em conversão (orçamento rápido, botão flutuante de WhatsApp, formulários), SEO local estruturado, certificado SSL, alta velocidade de carregamento e rastreamento (Google Analytics 4 / Tag Manager / Meta Pixel).
+   - Ideal para: Empresas sem site próprio, empresas que usam apenas Instagram/Linktree/diretórios, ou sites desatualizados sem conversão nem SEO.
+2. Otimização de Google Meu Negócio (Google Business Profile) & SEO Local:
+   - Escopo: Preenchimento completo da ficha, descrição estratégica com palavras-chave da região, ensaio/curadoria de fotos e vídeos, categorização correta, link de agendamento/WhatsApp, postagens recorrentes, gestão e resposta profissional às avaliações e campanha ativa para gerar novas avaliações 5 estrelas.
+   - Ideal para: Empresas com poucas avaliações, nota abaixo de 4.6, ficha sem descrição, poucas fotos, sem respostas a clientes ou mal posicionadas nas buscas locais do Google Maps.
+3. Gestão de Tráfego Pago (Google Ads & Meta Ads):
+   - Escopo: Campanhas no Google Ads (Rede de Pesquisa e Google Maps local) para captar clientes com intenção imediata de compra, anúncios no Instagram/Facebook (Meta Ads) geolocalizados por bairro/cidade e campanhas de remarketing.
+   - Ideal para: Negócios locais que querem aumentar demanda previsível, lotar agenda ou vender mais na região.
+4. Gestão de Redes Sociais, Conteúdo & Posicionamento Visual:
+   - Escopo: Produção de conteúdo estratégico (Reels, carrosséis, fotos de produtos/serviços), padronização de identidade visual, vitrine digital no Instagram/Facebook/TikTok e integração entre redes sociais e site/WhatsApp.
+   - Ideal para: Empresas sem redes sociais vinculadas na ficha, com presença digital fraca ou sem vitrine visual atrativa.
+5. Automação de WhatsApp Business, Agendamento Online & CRM de Leads:
+   - Escopo: Atendimento rápido via WhatsApp Business com mensagens automáticas/triagem, sistema de agendamento ou pedidos online direto (reduzindo dependência de marketplaces com comissão alta), funil de vendas e follow-up automatizado.
+   - Ideal para: Clínicas, salões, oficinas, restaurantes, prestadores de serviço e comércios que perdem leads por demora no atendimento ou falta de agendamento online.
+6. E-commerce, Catálogo Online & Soluções Digitais sob Medida:
+   - Escopo: Loja virtual própria, cardápio digital com pedido direto, integração com meios de pagamento (Pix/cartão) e ferramentas de gestão comercial/CRM integradas ao canal digital.
+   - Ideal para: Comércios, varejo, food service e distribuidoras que querem vender online com canal próprio e aumentar ticket médio.
 `;
 
 export async function generateWebIntelligence(
@@ -316,6 +316,7 @@ export async function generateWebIntelligence(
 
   // Build text context from scrape result
   const hasSite = scrapeResult.isAccessible && Boolean(scrapeResult.homePage);
+  const photoCount = place.photos ? place.photos.split('|').filter((p) => p.trim()).length : 0;
   const siteSummary = hasSite
     ? `
 DADOS EXTRAÍDOS DO SITE OFICIAL (${scrapeResult.resolvedUrl}):
@@ -342,7 +343,7 @@ SUBPÁGINA CONSULTADA (${sub.url}):
 `
     : `
 SITE INSTITUCIONAL: ${scrapeResult.statusMessage}
-Observação: A qualificação deve ser realizada exclusivamente a partir dos dados consolidados da ficha do Google Maps, registrando explicitamente as limitações.
+Observação: A empresa NÃO possui site institucional acessível (ou usa apenas rede social/diretório). Isso representa uma oportunidade direta de oferecer criação de site próprio e landing page de conversão, além de otimização do Google Meu Negócio.
 `;
 
   const mapsSummary = `
@@ -354,13 +355,14 @@ DADOS DA COLETA ORIGINAL (GOOGLE MAPS):
 - Telefone: ${place.phone || 'N/A'}
 - Website Informado: ${place.website || 'Nenhum'}
 - Nota / Avaliações: ${place.rating || 'Sem nota'} (${place.review_count || '0'} avaliações)
+- Quantidade de Fotos Capturadas: ${photoCount} (visíveis no Maps: ${place.visible_photos_count || 'N/A'})
 - Faixa de Preço: ${place.price_range || 'N/A'}
 - Status de Funcionamento: ${place.business_status || 'N/A'}
 - Horários: ${place.opening_hours || 'N/A'}
 - Serviços e Atributos: ${place.services_attributes || 'N/A'}
 - Atributos Adicionais: ${place.additional_attributes || 'N/A'}
-- Descrição da Ficha: ${place.description || 'N/A'}
-- Redes Sociais na Ficha: ${place.social_links || 'Nenhuma'}
+- Descrição da Ficha: ${place.description || 'Nenhuma descrição cadastrada na ficha'}
+- Redes Sociais na Ficha: ${place.social_links || 'Nenhuma vinculada'}
 - Link de Agendamento na Ficha: ${place.booking_url || 'Nenhum'}
 - Destaques de Avaliações / Comentários: ${place.review_highlights || place.reviews?.slice(0, 600) || 'N/A'}
 `;
@@ -378,25 +380,26 @@ DADOS DA COLETA ORIGINAL (GOOGLE MAPS):
       });
 
       const prompt = `
-Você é o especialista sênior em inteligência comercial, qualificação de vendas e diagnóstico de gestão empresarial.
-Analise detalhadamente a empresa abaixo cruzando os dados da coleta no Google Maps, as informações extraídas do site institucional (quando houver) e o portfólio de soluções de gestão empresarial.
+Você é um consultor sênior de inteligência comercial, marketing digital, presença web e vendas B2B para negócios locais.
+Analise detalhadamente a empresa abaixo cruzando TODOS os dados raspados do Google Maps e do site institucional (quando existir) para identificar oportunidades concretas de vender serviços digitais e produtos para internet — como criação/redesign de site próprio, otimização do Google Meu Negócio, SEO local, tráfego pago (Google Ads / Meta Ads), redes sociais, automação de WhatsApp, agendamento online, catálogo/e-commerce próprio e gestão de reputação.
 
-${COMMERCIAL_SOFTWARE_CONTEXT}
+${DIGITAL_MARKETING_PORTFOLIO_CONTEXT}
 
 ${mapsSummary}
 
 ${siteSummary}
 
 REGRAS DE CONFIABILIDADE E RIGOR:
-- NUNCA invente faturamento, quantidade exata de funcionários, dificuldades financeiras internas ou intenção explícita de compra.
-- Baseie suas afirmações em evidências reais extraídas do site ou da ficha do Maps.
-- Toda informação deve ser rastreável.
-- Se o site não estiver disponível, faça a qualificação usando os dados da coleta, indicando as lacunas com transparência.
+- NUNCA invente faturamento, quantidade exata de funcionários ou intenção explícita de compra.
+- Baseie cada oportunidade digital em lacunas REAIS observadas nos dados (ex: ausência de site próprio, falta de descrição no Google Meu Negócio, poucas fotos, poucas avaliações, falta de redes sociais vinculadas, ausência de agendamento online, ausência de Google Analytics/Tag Manager, ausência de botão de WhatsApp).
+- Em commercial_opportunities e fit_points, liste oportunidades específicas e acionáveis de marketing digital, site próprio, Google Meu Negócio e aquisição online.
+- Em seller_discovery_questions, gere perguntas consultivas prontas para o vendedor abordar o dono do negócio oferecendo serviços digitais.
+- Em recommended_solution, recomende o pacote/serviço digital mais aderente (incluindo o segmento do cliente).
 - Gere a resposta em formato JSON estrito conforme o schema.
 `;
 
       const response = await ai.models.generateContent({
-        model: 'gemini-3.8-flash',
+        model: 'gemini-2.5-flash',
         contents: prompt,
         config: {
           responseMimeType: 'application/json',
@@ -585,74 +588,128 @@ function generateHeuristicIntelligence(
   const cat = (place.category || '').toLowerCase();
   const name = place.name;
   const home = scrapeResult.homePage;
+  const reviewCountNum = parseInt(String(place.review_count || '0').replace(/\D/g, ''), 10) || 0;
+  const ratingNum = parseFloat(String(place.rating || '0').replace(',', '.')) || 0;
+  const photoCount = place.photos ? place.photos.split('|').filter((p) => p.trim()).length : 0;
+  const hasDescription = Boolean(place.description && place.description.trim().length > 15);
+  const hasSocialLinks = Boolean(place.social_links && place.social_links.trim().length > 4);
+  const hasBooking = Boolean(home?.hasOnlineBooking || place.booking_url);
+  const hasEcommerce = Boolean(home?.hasEcommerce);
+  const detectedTech = home?.detectedTech || [];
+  const hasAnalytics = detectedTech.some((t) => /analytics|tag manager|pixel/i.test(t));
+  const hasWhatsAppOnSite = Boolean(home?.supportChannels.includes('WhatsApp'));
 
   // Segment identification
-  let segment = 'Comércio e Serviços';
-  let recommendedSolution = 'ERP Integrado (Gestão Empresarial Completa)';
-  let primaryFit = 'Controle financeiro, fluxo de caixa e gestão de estoque centralizada';
-  const questions: string[] = [];
+  let segment = 'Comércio e Serviços Locais';
+  let segmentLabel = 'Negócios Locais';
 
   const isFood = /restaurante|bar|pizzaria|hamburgueria|café|lanchonete|bistrô|churrascaria|pastelaria|padaria|gastronomia/i.test(cat);
   const isRetail = /loja|roupas|calçados|vestuário|óptica|materiais de construção|conveniência|supermercado|mercado|comércio/i.test(cat);
-  const isService = /oficina|mecânica|auto|clínica|veterinária|pet shop|assistência|manutenção|estética|salão/i.test(cat);
+  const isHealthBeauty = /clínica|médic|odonto|dentista|estética|salão|barbearia|fisioterapia|psicolog|laboratório|saúde|veterinária|pet shop/i.test(cat);
+  const isService = /oficina|mecânica|auto|assistência|manutenção|advogad|contabil|imobili|engenharia|arquitet/i.test(cat);
   const isWholesale = /distribuidora|atacado|atacadista|fabricante|indústria/i.test(cat);
   const isTourism = /hotel|pousada|parque|turismo|passeio|atração|resort/i.test(cat);
 
   if (isFood) {
     segment = 'Alimentação & Food Service';
-    recommendedSolution = 'Food Service (Gestão de Restaurantes, Bares e Delivery)';
-    primaryFit = 'Comanda eletrônica móvel, gestão de mesas, KDS na cozinha e baixa automática de estoque por ficha técnica';
-    questions.push('Como é feito o envio dos pedidos do salão para a cozinha hoje? Há comanda eletrônica ou papel?');
-    questions.push('Vocês operam com delivery próprio ou iFood? O estoque de insumos dá baixa automática a cada prato vendido?');
-    questions.push('Existe gargalo de fechamento de conta nos horários de pico?');
+    segmentLabel = 'Food Service';
+  } else if (isHealthBeauty) {
+    segment = 'Saúde, Clínicas & Estética';
+    segmentLabel = 'Saúde & Estética';
   } else if (isRetail) {
     segment = 'Varejo & Comércio';
-    recommendedSolution = 'Varejo & PDV (Frente de Caixa Rápido e Gestão Multiloja)';
-    primaryFit = 'PDV blindado com emissão fiscal (NFC-e/SAT), TEF integrado, controle de grade e etiquetas';
-    questions.push('Como vocês controlam a grade de produtos (tamanhos/cores) e o estoque físico?');
-    questions.push('As vendas com cartão passam por maquininhas avulsas ou TEF integrado diretamente no caixa?');
-    questions.push('Vocês possuem planos de expansão ou integração com vendas online e crediário próprio?');
+    segmentLabel = 'Varejo';
   } else if (isService) {
-    segment = 'Serviços & Atendimento Técnico';
-    recommendedSolution = 'Serviços & Ordens de Serviço (OS)';
-    primaryFit = 'Abertura e fluxo de OS, agendamento de técnicos, controle de peças e comissões automáticas';
-    questions.push('Como vocês acompanham o status de cada ordem de serviço desde a entrada até a entrega?');
-    questions.push('As peças utilizadas nos serviços são baixadas do estoque no mesmo momento?');
-    questions.push('Como é calculado o comissionamento dos profissionais e o controle de garantias?');
+    segment = 'Serviços Especializados';
+    segmentLabel = 'Serviços';
   } else if (isWholesale) {
     segment = 'Atacado & Distribuição';
-    recommendedSolution = 'Atacado & Distribuição + Força de Vendas';
-    primaryFit = 'Força de vendas externa, tabelas de preços diferenciadas, separação de pedidos e faturamento NF-e em lote';
-    questions.push('Os vendedores externos tiram pedidos pelo celular com política de preços e limite de crédito em tempo real?');
-    questions.push('Como é feita a conferência de carga e expedição para evitar erros de entrega?');
+    segmentLabel = 'Atacado B2B';
   } else if (isTourism) {
-    segment = 'Turismo, Parques & Lazer';
-    recommendedSolution = 'Turismo & Controle de Acesso / Catracas';
-    primaryFit = 'Bilheteria física e online, catracas integradas, consumo por pulseira cashless';
-    questions.push('A venda de ingressos ou diárias é integrada ao controle de catracas ou check-in?');
-  } else {
-    questions.push('Qual é o maior desafio atual na consolidação das contas a pagar/receber e no fechamento do mês?');
-    questions.push('Vocês utilizam sistemas diferentes para emitir notas fiscais e controlar o estoque?');
+    segment = 'Turismo, Hotelaria & Lazer';
+    segmentLabel = 'Turismo & Lazer';
   }
 
-  // Operational complexity & maturity
-  const hasEcommerce = Boolean(home?.hasEcommerce);
-  const hasBooking = Boolean(home?.hasOnlineBooking || place.booking_url);
-  const detectedTech = home?.detectedTech || [];
-  const digitalLevel: 'Baixa' | 'Média' | 'Alta' = hasEcommerce || detectedTech.length >= 3
+  // Build concrete digital marketing & web presence opportunities from real scraped gaps
+  const commercialOpportunities: string[] = [];
+  const fitPoints: string[] = [];
+  const opportunityAreas: string[] = [];
+  const questions: string[] = [];
+
+  if (!hasSite) {
+    commercialOpportunities.push('Criação de Site Próprio Institucional + Landing Page de Alta Conversão (SEO local + botão WhatsApp)');
+    fitPoints.push('Empresa não possui site próprio acessível — alta oportunidade para construir autoridade digital e captar clientes pelo Google');
+    opportunityAreas.push('Criação de Site Próprio');
+    questions.push('Hoje os clientes encontram vocês apenas pelo Google Maps/Instagram? Já pensaram em ter um site próprio focado em gerar contatos no WhatsApp?');
+  } else {
+    if (!hasAnalytics) {
+      commercialOpportunities.push('Implantação de Rastreamento (Google Analytics 4, Tag Manager e Meta Pixel) + Otimização de Conversão no Site');
+      fitPoints.push('Site ativo sem tags de mensuração detectadas — oportunidade de medir ROI e otimizar conversão');
+      opportunityAreas.push('CRO & Analytics');
+    }
+    if (!hasWhatsAppOnSite) {
+      commercialOpportunities.push('Redesign / Melhoria do Site com CTA direto para WhatsApp e formulário rápido de orçamento');
+      opportunityAreas.push('Redesign & Conversão Web');
+    }
+  }
+
+  if (!hasDescription || photoCount < 5 || reviewCountNum < 50 || (ratingNum > 0 && ratingNum < 4.5)) {
+    const gmbGaps: string[] = [];
+    if (!hasDescription) gmbGaps.push('sem descrição otimizada');
+    if (photoCount < 5) gmbGaps.push(`poucas fotos (${photoCount})`);
+    if (reviewCountNum < 50) gmbGaps.push(`volume baixo de avaliações (${reviewCountNum})`);
+    if (ratingNum > 0 && ratingNum < 4.5) gmbGaps.push(`nota ${place.rating} com margem de melhoria`);
+
+    commercialOpportunities.push(`Otimização completa do Google Meu Negócio (SEO Local, fotos, descrição e gestão de avaliações — gaps: ${gmbGaps.join(', ')})`);
+    fitPoints.push(`Ficha no Google Maps com oportunidades claras de ranqueamento local (${gmbGaps.join(', ')})`);
+    opportunityAreas.push('Otimização Google Meu Negócio');
+    questions.push('Vocês fazem acompanhamento mensal do posicionamento da empresa nas buscas do Google Maps na sua região?');
+  }
+
+  if (!hasSocialLinks) {
+    commercialOpportunities.push('Gestão de Redes Sociais & Integração de Vitrine Digital (Instagram / Facebook vinculados à ficha)');
+    opportunityAreas.push('Redes Sociais & Conteúdo');
+  }
+
+  if (!hasBooking && (isHealthBeauty || isFood || isService || isTourism)) {
+    commercialOpportunities.push(
+      isFood
+        ? 'Cardápio Digital com Pedido Direto pelo WhatsApp (reduzindo dependência de taxas de marketplaces)'
+        : 'Sistema de Agendamento Online e Automação de Atendimento no WhatsApp Business'
+    );
+    opportunityAreas.push('Automação WhatsApp & Agendamento');
+    questions.push(
+      isFood
+        ? 'Hoje a maior parte dos pedidos online vem por aplicativos com taxa ou vocês já têm canal próprio de pedido direto?'
+        : 'Como os clientes agendam atendimento ou pedem orçamento hoje? Vocês perdem contatos por demora no WhatsApp?'
+    );
+  }
+
+  commercialOpportunities.push(`Campanhas de Tráfego Pago Local (Google Ads + Meta Ads) segmentadas para ${place.city || 'a região'}`);
+  fitPoints.push(`Potencial de escala de clientes na região de ${place.city || 'atuação'} via Google Ads (pesquisa local) e Instagram Ads`);
+  opportunityAreas.push('Tráfego Pago (Google & Meta Ads)');
+  questions.push('Vocês já investem em anúncios no Google ou Instagram para atrair novos clientes no bairro e na cidade?');
+  questions.push('Qual serviço ou produto traz maior margem hoje e vocês gostariam de destacar mais na internet?');
+
+  const recommendedSolution = !hasSite
+    ? `Pacote Presença Digital Completa para ${segmentLabel} (Site Próprio + Otimização Google Meu Negócio + Tráfego Local)`
+    : `Aceleração Digital para ${segmentLabel} (Otimização de Conversão Web + Google Meu Negócio + Tráfego Pago)`;
+
+  const digitalLevel: 'Baixa' | 'Média' | 'Alta' = hasSite && (hasEcommerce || detectedTech.length >= 2)
     ? 'Alta'
-    : hasSite || hasBooking
+    : hasSite || hasBooking || hasSocialLinks
     ? 'Média'
     : 'Baixa';
 
-  // Scoring
-  const adherence = isFood || isRetail || isService || isWholesale || isTourism ? 92 : 75;
-  const compatibility = 88;
-  const complexity = hasEcommerce || (place.review_count && parseInt(place.review_count, 10) > 80) ? 85 : 65;
-  const maturity = digitalLevel === 'Alta' ? 90 : digitalLevel === 'Média' ? 70 : 45;
-  const commercialPotential = Math.round((adherence * 0.35 + compatibility * 0.3 + complexity * 0.2 + maturity * 0.15));
-  const reliability = hasSite ? 90 : 60;
-  const overallScore = Math.round((adherence + compatibility + complexity + maturity + commercialPotential) / 5);
+  // Scoring — higher commercial potential when there are clear digital gaps on an active business
+  const adherence = isFood || isHealthBeauty || isRetail || isService || isWholesale || isTourism ? 90 : 80;
+  const digitalOpportunityGapScore = (!hasSite ? 95 : 80) + (!hasDescription ? 3 : 0) + (!hasBooking ? 2 : 0);
+  const compatibility = Math.min(98, digitalOpportunityGapScore);
+  const complexity = reviewCountNum > 80 || hasEcommerce ? 85 : reviewCountNum > 20 ? 75 : 65;
+  const maturity = digitalLevel === 'Alta' ? 88 : digitalLevel === 'Média' ? 68 : 42;
+  const commercialPotential = Math.round(adherence * 0.3 + compatibility * 0.35 + complexity * 0.2 + (100 - maturity * 0.3) * 0.15);
+  const reliability = hasSite ? 90 : 72;
+  const overallScore = Math.min(98, Math.round((adherence + compatibility + complexity + commercialPotential) / 4));
   const tier: 'A+' | 'A' | 'B' | 'C' = overallScore >= 85 ? 'A+' : overallScore >= 70 ? 'A' : overallScore >= 50 ? 'B' : 'C';
 
   // Evidences
@@ -660,7 +717,7 @@ function generateHeuristicIntelligence(
   if (hasSite && home) {
     evidences.push({
       url: home.url,
-      info: `Site institucional ativo com título: "${home.title}" e meta descrição contextualizada.`,
+      info: `Site institucional ativo com título: "${home.title}" e meta descrição ${home.description ? 'preenchida' : 'ausente (oportunidade de SEO)'}.`,
       evidence_type: 'Cabeçalho e Metadados do Site',
       confidence: 'confirmado_no_site',
       extracted_at: now,
@@ -683,12 +740,20 @@ function generateHeuristicIntelligence(
         extracted_at: now,
       });
     }
+  } else {
+    evidences.push({
+      url: place.maps_url,
+      info: 'Nenhum site institucional oficial acessível vinculado à ficha — oportunidade direta de criação de site próprio e landing page.',
+      evidence_type: 'Lacuna de Site Próprio',
+      confidence: 'dados_coleta',
+      extracted_at: now,
+    });
   }
 
   evidences.push({
     url: place.maps_url,
-    info: `Ficha Google Maps ativa com nota ${place.rating || 'N/A'} e ${place.review_count || '0'} avaliações públicas registradas.`,
-    evidence_type: 'Presença no Google Maps',
+    info: `Google Meu Negócio com nota ${place.rating || 'N/A'}, ${place.review_count || '0'} avaliações, ${photoCount} foto(s) capturada(s) e descrição ${hasDescription ? 'preenchida' : 'ausente'}.`,
+    evidence_type: 'Diagnóstico Google Meu Negócio',
     confidence: 'dados_coleta',
     extracted_at: now,
   });
@@ -696,7 +761,7 @@ function generateHeuristicIntelligence(
   if (place.address) {
     evidences.push({
       url: place.maps_url,
-      info: `Endereço comercial verificado: ${place.address} (${place.city || ''} - ${place.state || ''})`,
+      info: `Localização física verificada: ${place.address} (${place.city || ''} - ${place.state || ''})`,
       evidence_type: 'Localização Física',
       confidence: 'dados_coleta',
       extracted_at: now,
@@ -704,8 +769,8 @@ function generateHeuristicIntelligence(
   }
 
   evidences.push({
-    info: `Perfil do negócio compatível com soluções de gestão para a vertical ${segment}.`,
-    evidence_type: 'Análise de Fit Comercial',
+    info: `Alto potencial para oferta de serviços digitais (${opportunityAreas.slice(0, 3).join(', ')}) no segmento ${segment}.`,
+    evidence_type: 'Análise de Oportunidade Digital',
     confidence: 'inferencia_comercial',
     extracted_at: now,
   });
@@ -726,81 +791,68 @@ function generateHeuristicIntelligence(
     is_official_website: hasSite,
     business_identity: {
       company_name: name,
-      presentation: home?.description || `${name} é um estabelecimento atuante no segmento de ${place.category || 'comércio/serviços'} em ${place.city || 'região metropolitana'}.`,
+      presentation: home?.description || place.description || `${name} atua no segmento de ${place.category || 'comércio/serviços'} em ${place.city || 'sua região'}.`,
       primary_activity: place.category || 'Comércio e Serviços Especializados',
       segment,
       subsegment: place.category,
-      products_services: home?.headings.slice(0, 5) || ['Atendimento presencial', 'Produtos e serviços comerciais'],
-      target_audience: isWholesale ? 'Pessoas jurídicas (B2B / Atacado)' : 'Consumidor final e empresas locais',
-      geographic_reach: place.city ? `Atuação concentrada em ${place.city} e região adjacente` : 'Regional',
+      products_services: home?.headings.slice(0, 5) || ['Atendimento presencial', place.category || 'Serviços locais'],
+      target_audience: isWholesale ? 'Empresas e revendedores (B2B)' : 'Consumidores locais e região',
+      geographic_reach: place.city ? `Atuação concentrada em ${place.city} e bairros próximos` : 'Local / Regional',
     },
     operational_structure: {
-      unit_count_estimate: 'Unidade comercial identificada (verificar filiais no contato)',
+      unit_count_estimate: 'Unidade comercial identificada (confirmar filiais no contato)',
       has_ecommerce: hasEcommerce,
-      ecommerce_platform: detectedTech.find((t) => t.includes('Commerce') || t.includes('Shopify') || t.includes('VTEX')),
+      ecommerce_platform: detectedTech.find((t) => /Commerce|Shopify|VTEX|Nuvemshop|Tray/i.test(t)),
       has_online_catalog: Boolean(home?.headings.some((h) => /cardápio|catálogo|produtos|loja/i.test(h))),
       has_booking_or_orders: hasBooking,
-      support_channels: home?.supportChannels || ['Telefone Comercial', 'Atendimento Presencial'],
-      is_multichannel: hasEcommerce || hasBooking,
-      operational_details: `Operação com atendimento comercial estabelecido e canais de contato ativos (${home?.supportChannels.join(', ') || 'Telefone'}).`,
+      support_channels: home?.supportChannels?.length ? home.supportChannels : (place.phone ? ['Telefone / WhatsApp'] : ['Atendimento Presencial']),
+      is_multichannel: hasSite && (hasEcommerce || hasBooking || hasSocialLinks),
+      operational_details: `Empresa ativa no Google Maps com ${place.phone ? 'telefone comercial visível' : 'sem telefone visível'} e ${hasSite ? 'site próprio ativo' : 'sem site institucional próprio'}.`,
     },
     digital_maturity: {
       level: digitalLevel,
       detected_technologies: detectedTech,
-      online_sales_capabilities: hasEcommerce ? ['Catálogo online', 'Carrinho de compras'] : ['Canais de atendimento direto'],
-      public_integrations: home?.detectedTech.filter((t) => t.includes('Analytics') || t.includes('Pago') || t.includes('Seguro')) || [],
+      online_sales_capabilities: [
+        ...(hasEcommerce ? ['Loja / Catálogo Online'] : []),
+        ...(hasBooking ? ['Agendamento / Pedidos Online'] : []),
+        ...(hasWhatsAppOnSite ? ['Botão WhatsApp no Site'] : []),
+        ...(!hasEcommerce && !hasBooking ? ['Captação manual / presencial'] : []),
+      ],
+      public_integrations: detectedTech.filter((t) => /Analytics|Tag Manager|RD Station|HubSpot|Pago|Seguro/i.test(t)),
       digital_processes_summary: hasSite
-        ? `Presença web institucional consolidada com navegação estruturada e canais integrados.`
-        : `Presença digital focada prioritariamente no Google Maps e canais diretos (telefone/WhatsApp).`,
+        ? `Possui site próprio (${scrapeResult.resolvedUrl}), mas apresenta espaço para otimização de conversão, SEO local e tráfego pago.`
+        : `Presença digital restrita ao Google Maps${hasSocialLinks ? ' e redes sociais' : ''} — excelente oportunidade para estruturar site próprio e marketing digital.`,
     },
     opportunity_signals: {
       large_catalog: isRetail || isWholesale,
       multiple_units: false,
       diversified_operation: hasEcommerce || hasBooking,
-      integration_demand: hasEcommerce || hasBooking,
-      administrative_control_need: true,
-      opportunity_areas: [
-        'Controle Financeiro & Fluxo de Caixa',
-        'Faturamento & Emissão Fiscal',
-        'Controle de Estoque',
-        ...(isFood ? ['Comanda Eletrônica & Cozinha'] : []),
-        ...(isRetail ? ['Frente de Caixa / PDV Rápido'] : []),
-        ...(isService ? ['Ordens de Serviço & Agendamento'] : []),
-      ],
-      observations: `Estabelecimento possui volume de atendimento que demanda agilidade no caixa, controle fiscal rigoroso e relatórios gerenciais para tomada de decisão.`,
+      integration_demand: !hasBooking || !hasAnalytics,
+      administrative_control_need: !hasSite || reviewCountNum < 50,
+      opportunity_areas: opportunityAreas,
+      observations: `Foram identificadas ${commercialOpportunities.length} oportunidades diretas de serviços digitais e marketing para aumentar visibilidade online e geração de leads.`,
     },
     commercial_analysis: {
-      executive_summary: `${name} opera no segmento de ${segment}. Apresenta score de aderência comercial de ${overallScore}/100 para modernização e controle de processos, com forte sinergia em ${primaryFit}.`,
+      executive_summary: `${name} (${segment}) apresenta score comercial de ${overallScore}/100 para oferta de serviços digitais. ${!hasSite ? 'Por não possuir site próprio acessível, há oportunidade imediata para criação de site + otimização do Google Meu Negócio e captação via tráfego pago.' : 'Possui site ativo, com espaço claro para otimização de conversão, melhoria no Google Meu Negócio e aceleração via Google Ads / Meta Ads.'}`,
       key_operational_traits: [
-        `Segmento prioritário: ${segment}`,
-        `Volume de avaliações públicas: ${place.review_count || '0'} registros`,
-        hasSite ? `Site institucional oficial ativo (${scrapeResult.resolvedUrl})` : `Sem site próprio (oportunidade de centralização de canais)`,
+        `Segmento: ${segment}`,
+        `Google Meu Negócio: nota ${place.rating || 'N/A'} (${reviewCountNum} avaliações · ${photoCount} fotos)`,
+        hasSite ? `Site oficial ativo (${scrapeResult.resolvedUrl})` : 'Sem site próprio — oportunidade de criação imediata',
+        hasSocialLinks ? 'Possui redes sociais vinculadas na ficha' : 'Sem redes sociais vinculadas no Google Maps',
       ],
-      digital_maturity_summary: `Maturidade digital classificada como ${digitalLevel}. ${hasSite ? 'Possui endereço web próprio e canais digitais de atendimento.' : 'Canal digital primário via Google Maps.'}`,
-      fit_points: [
-        primaryFit,
-        'Emissão descomplicada de notas fiscais (NFC-e / NF-e / NFS-e)',
-        'Conciliação financeira e controle de fluxo de caixa em tempo real',
-      ],
-      limber_fit_points: [
-        primaryFit,
-        'Emissão descomplicada de notas fiscais (NFC-e / NF-e / NFS-e)',
-        'Conciliação financeira e controle de fluxo de caixa em tempo real',
-      ],
-      commercial_opportunities: [
-        `Implantação de ${recommendedSolution}`,
-        'Substituição de controles manuais ou planilhas por sistema integrado',
-        'Agilização do atendimento e fechamento de vendas/contas',
-      ],
+      digital_maturity_summary: `Maturidade digital ${digitalLevel}. ${!hasSite ? 'Sem site institucional próprio e dependente da busca orgânica básica no Maps.' : hasAnalytics ? 'Possui site com mensuração básica; pronto para escalar anúncios.' : 'Possui site, mas sem tags de rastreamento/conversão detectadas.'}`,
+      fit_points: fitPoints,
+      limber_fit_points: fitPoints,
+      commercial_opportunities: commercialOpportunities,
       information_gaps: [
-        'Sistema de gestão ou emissor fiscal atualmente em uso',
-        'Quantidade média de funcionários e faturamento mensal estimado',
-        'Nível de insatisfação com o suporte do software atual',
+        'Se já investem atualmente em tráfego pago (Google Ads / Instagram Ads)',
+        'Se possuem agência ou profissional interno cuidando do marketing digital',
+        'Meta mensal de novos clientes e serviço carro-chefe de maior margem',
       ],
       seller_discovery_questions: questions,
       recommended_solution: recommendedSolution,
       recommended_limber_solution: recommendedSolution,
-      solution_justification: `A solução ${recommendedSolution} endereça diretamente os desafios operacionais de ${segment}, unificando controle de estoque, faturamento fiscal e financeiro com robustez e suporte dedicado.`,
+      solution_justification: `A oferta "${recommendedSolution}" ataca diretamente as lacunas digitais observadas na ficha do Google Maps e na presença web de ${name}, gerando mais contatos qualificados e posicionamento local.`,
     },
     scores: {
       adherence_segment: adherence,
@@ -811,7 +863,7 @@ function generateHeuristicIntelligence(
       evidence_reliability: reliability,
       overall_score: overallScore,
       qualification_tier: tier,
-      score_explanation: `Score de ${overallScore}/100 baseado na compatibilidade com soluções de gestão (${segment}), complexidade de atendimento e canais comerciais observados.`,
+      score_explanation: `Score ${overallScore}/100 calculado a partir das oportunidades digitais identificadas (site próprio, Google Meu Negócio, avaliações, redes sociais e potencial de tráfego local).`,
     },
     evidences,
     analyzed_at: now,

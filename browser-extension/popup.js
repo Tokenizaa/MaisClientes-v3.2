@@ -1,22 +1,11 @@
-/* MapScrape Browser Extension - Popup Script
- * Interface da extensão (popup) que permite ao usuário configurar e iniciar coleta
- * Comunica com o background script e com a API do MapScrape
- */
-
+/* MapScrape Browser Extension - Popup Script */
 (function () {
   'use strict';
 
-  const DEFAULT_API_BASE = 'https://maisclientes-api.olfnetto.workers.dev';
-  let API_BASE = DEFAULT_API_BASE;
+  const DEFAULT_API_BASE = (typeof MAPSCRAPE_DEFAULT_API_BASE === 'string' && MAPSCRAPE_DEFAULT_API_BASE)
+    ? MAPSCRAPE_DEFAULT_API_BASE.replace(/\/+$/, '')
+    : 'http://localhost:3000';
 
-  // Lê API base do storage da extensão (se configurado)
-  chrome.storage.local.get(['mapscrape_api_base'], (result) => {
-    if (result.mapscrape_api_base) {
-      API_BASE = result.mapscrape_api_base;
-    }
-  });
-
-  // Elementos DOM
   const scrapeForm = document.getElementById('scrapeForm');
   const segmentInput = document.getElementById('segment');
   const locationInput = document.getElementById('location');
@@ -24,9 +13,13 @@
   const startBtn = document.getElementById('startBtn');
   const stopBtn = document.getElementById('stopBtn');
   const openMapsBtn = document.getElementById('openMapsBtn');
-  const connIndicator = document.getElementById('connIndicator');
   const connDot = document.getElementById('connDot');
   const connText = document.getElementById('connText');
+  const toggleConfigBtn = document.getElementById('toggleConfigBtn');
+  const configBox = document.getElementById('configBox');
+  const apiBaseInput = document.getElementById('apiBaseInput');
+  const tokenInput = document.getElementById('tokenInput');
+  const saveConfigBtn = document.getElementById('saveConfigBtn');
   const errorMsg = document.getElementById('errorMsg');
   const successMsg = document.getElementById('successMsg');
   const statusCard = document.getElementById('statusCard');
@@ -34,73 +27,89 @@
   const statusCollected = document.getElementById('statusCollected');
   const statusText = document.getElementById('statusText');
 
-  // Estado local
-  let token = null;
-  let user = null;
+  let apiBase = DEFAULT_API_BASE;
+  let token = '';
   let currentJob = null;
   let pollInterval = null;
-  let collectedCount = 0;
 
-  // Funções de utilidade
   function showError(msg) {
+    if (!msg) { errorMsg.classList.remove('show'); return; }
     errorMsg.textContent = msg;
     errorMsg.classList.add('show');
-    setTimeout(() => errorMsg.classList.remove('show'), 5000);
+    successMsg.classList.remove('show');
   }
 
   function showSuccess(msg) {
+    if (!msg) { successMsg.classList.remove('show'); return; }
     successMsg.textContent = msg;
     successMsg.classList.add('show');
-    setTimeout(() => successMsg.classList.remove('show'), 5000);
+    errorMsg.classList.remove('show');
   }
 
   function setConnected(connected) {
     if (connected) {
       connDot.classList.remove('disconnected');
-      connDot.classList.add('connected');
-      connText.textContent = 'Conectado';
+      connText.textContent = 'Conectado à plataforma';
     } else {
-      connDot.classList.remove('connected');
       connDot.classList.add('disconnected');
-      connText.textContent = 'Não conectado';
+      connText.textContent = 'Configuração pendente';
     }
   }
 
   function setBusy(busy) {
     startBtn.disabled = busy;
-    startBtn.textContent = busy ? 'Iniciando...' : 'Iniciar Coleta';
+    startBtn.textContent = busy ? 'Coletando...' : 'Iniciar Coleta no Google Maps';
     stopBtn.style.display = busy ? 'inline-block' : 'none';
-    openMapsBtn.disabled = busy;
   }
 
-  // Obter token de autenticação do storage da extensão
-  async function getStoredToken() {
-    return new Promise((resolve) => {
-      chrome.storage.local.get(['mapscrape_token', 'mapscrape_user'], (result) => {
-        token = result.mapscrape_token || null;
-        user = result.mapscrape_user || null;
-        setConnected(Boolean(token));
-        resolve(token);
-      });
-    });
-  }
-
-  // Chamar API do MapScrape
   async function apiFetch(path, init = {}) {
     const headers = new Headers(init.headers || {});
     if (token) headers.set('Authorization', `Bearer ${token}`);
     if (!headers.has('Content-Type') && init.body) {
       headers.set('Content-Type', 'application/json');
     }
-    const res = await fetch(`${API_BASE}${path}`, {
+    return fetch(`${apiBase.replace(/\/+$/, '')}${path}`, {
       ...init,
       headers,
       cache: 'no-store',
     });
-    return res;
   }
 
-  // Criar job na plataforma
+  async function saveAndTestConfig() {
+    const nextBase = apiBaseInput.value.trim().replace(/\/+$/, '');
+    const nextToken = tokenInput.value.trim();
+    if (!nextBase || !nextToken) {
+      showError('Informe a URL da plataforma e o Token de acesso.');
+      return;
+    }
+
+    saveConfigBtn.disabled = true;
+    saveConfigBtn.textContent = 'Testando conexão...';
+    showError('');
+    try {
+      const testRes = await fetch(`${nextBase}/api/v1/jobs`, {
+        headers: { Authorization: `Bearer ${nextToken}` },
+        cache: 'no-store',
+      });
+      if (!testRes.ok) {
+        throw new Error(testRes.status === 401 ? 'Token inválido ou expirado.' : `Servidor respondeu HTTP ${testRes.status}.`);
+      }
+
+      apiBase = nextBase;
+      token = nextToken;
+      await chrome.runtime.sendMessage({ action: 'saveConfig', apiBase, token });
+      setConnected(true);
+      configBox.style.display = 'none';
+      showSuccess('Extensão conectada com sucesso!');
+    } catch (err) {
+      setConnected(false);
+      showError(err.message || 'Não foi possível conectar ao servidor.');
+    } finally {
+      saveConfigBtn.disabled = false;
+      saveConfigBtn.textContent = 'Salvar e Testar Conexão';
+    }
+  }
+
   async function createJob(segment, location, limit) {
     const res = await apiFetch('/api/v1/jobs', {
       method: 'POST',
@@ -113,64 +122,47 @@
         source: 'browser_extension',
       }),
     });
-
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || `Falha HTTP ${res.status}`);
-    }
-
-    const data = await res.json();
-    return data.jobId || data.id || data.data?.jobId;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Falha HTTP ${res.status}`);
+    return data.jobId || data.data?.jobId;
   }
 
-  // Consultar status do job
-  async function getJobStatus(jobId) {
-    const res = await apiFetch(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data.data || data;
-  }
+  async function pollJob(jobId) {
+    try {
+      const res = await apiFetch(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
+      if (!res.ok) return;
+      const body = await res.json();
+      const job = body.data || body;
+      statusCard.style.display = 'block';
+      statusJobId.textContent = job.id || jobId;
+      statusCollected.textContent = String(job.total_collected || 0);
+      statusText.textContent = job.current_step || job.status_message || job.status;
 
-  // Atualizar UI com status
-  function updateStatusUI(job, collected) {
-    statusCard.style.display = 'block';
-    statusJobId.textContent = job.id || '-';
-    statusCollected.textContent = collected || 0;
-    statusText.textContent = job.status_message || job.status || 'Processando...';
-
-    if (job.status === 'completed') {
-      statusText.style.color = '#4ade80';
-      setBusy(false);
-      clearInterval(pollInterval);
-      pollInterval = null;
-      showSuccess(`Coleta concluída: ${collected} estabelecimento(s) salvo(s).`);
-    } else if (job.status === 'failed') {
-      statusText.style.color = '#f87171';
-      setBusy(false);
-      clearInterval(pollInterval);
-      pollInterval = null;
-      showError(job.status_message || 'Falha na coleta.');
-    } else if (job.status === 'stopped') {
-      statusText.style.color = '#fbbf24';
-      setBusy(false);
-      clearInterval(pollInterval);
-      pollInterval = null;
+      if (job.status !== 'running') {
+        setBusy(false);
+        if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
+        if (job.status === 'completed') {
+          showSuccess(`Coleta concluída! ${job.total_collected || 0} contato(s) salvo(s).`);
+        } else if (job.status === 'failed') {
+          showError(job.status_message || 'Falha na coleta.');
+        }
+      }
+    } catch {
+      // Ignore transient poll errors
     }
   }
 
-  // Iniciar coleta
   async function startCollection(e) {
     e.preventDefault();
-
-    if (!token) {
-      showError('Extensão não autenticada. Faça login no MapScrape primeiro.');
+    if (!token || !apiBase) {
+      configBox.style.display = 'block';
+      showError('Configure a URL da plataforma e o Token antes de iniciar.');
       return;
     }
 
     const segment = segmentInput.value.trim();
     const location = locationInput.value.trim();
     const limit = parseInt(limitSelect.value, 10) || 20;
-
     if (!segment || !location) {
       showError('Informe segmento e localização.');
       return;
@@ -181,104 +173,78 @@
       showError('');
       showSuccess('');
 
-      // Criar job na plataforma
       const jobId = await createJob(segment, location, limit);
       currentJob = { jobId, segment, location, limit };
-      collectedCount = 0;
 
-      // Notificar o background script para iniciar coleta
       const bgRes = await chrome.runtime.sendMessage({
         action: 'startScraping',
         job: currentJob,
       });
-
       if (!bgRes || !bgRes.success) {
-        throw new Error(bgRes && bgRes.error ? bgRes.error : 'Falha ao iniciar na extensão.');
+        throw new Error((bgRes && bgRes.error) || 'Falha ao iniciar na extensão.');
       }
 
       statusCard.style.display = 'block';
       statusJobId.textContent = jobId;
       statusCollected.textContent = '0';
-      statusText.textContent = 'Aguardando início da coleta...';
+      statusText.textContent = 'Abrindo Google Maps...';
 
-      // Iniciar polling de status
       if (pollInterval) clearInterval(pollInterval);
-      pollInterval = setInterval(async () => {
-        const job = await getJobStatus(jobId);
-        if (!job) return;
-
-        // Consultar lugares coletados para atualizar contador
-        const placesRes = await apiFetch(`/api/v1/leads?jobId=${encodeURIComponent(jobId)}`);
-        let collected = 0;
-        if (placesRes.ok) {
-          const placesData = await placesRes.json();
-          collected = placesData.total || (placesData.data ? placesData.data.length : 0);
-        }
-
-        collectedCount = collected;
-        updateStatusUI(job, collected);
-      }, 3000);
-
-      showSuccess('Job criado. Coleta iniciada pela extensão.');
+      pollInterval = setInterval(() => { void pollJob(jobId); }, 2500);
+      showSuccess('Google Maps aberto! A coleta está em andamento.');
     } catch (err) {
       setBusy(false);
       showError(err.message || 'Erro ao iniciar coleta.');
     }
   }
 
-  // Parar coleta
   async function stopCollection() {
-    if (!currentJob) return;
-    try {
-      setBusy(false);
-      await chrome.runtime.sendMessage({ action: 'stopScraping' });
-      clearInterval(pollInterval);
-      pollInterval = null;
-      statusCard.style.display = 'none';
-      showSuccess('Coleta interrompida.');
-    } catch (err) {
-      showError(err.message || 'Erro ao parar coleta.');
-    }
+    setBusy(false);
+    if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
+    await chrome.runtime.sendMessage({ action: 'stopScraping' }).catch(() => {});
+    statusText.textContent = 'Interrompida';
+    showSuccess('Coleta interrompida.');
   }
 
-  // Abrir Google Maps em nova aba
   function openMaps() {
     const segment = segmentInput.value.trim();
     const location = locationInput.value.trim();
-    if (!segment || !location) {
-      showError('Informe segmento e localização primeiro.');
-      return;
-    }
-    const url = `https://www.google.com/maps/search/${encodeURIComponent(`${segment} ${location}`)}`;
+    const url = segment && location
+      ? `https://www.google.com/maps/search/${encodeURIComponent(`${segment} ${location}`)}`
+      : 'https://www.google.com/maps';
     chrome.tabs.create({ url });
   }
 
-  // Inicialização
   async function init() {
-    await getStoredToken();
-
-    // Listener para mudanças de autenticação
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === 'local' && changes.mapscrape_token) {
-        token = changes.mapscrape_token.newValue || null;
-        setConnected(Boolean(token));
-      }
+    chrome.storage.local.get(['mapscrape_api_base', 'mapscrape_token'], (result) => {
+      apiBase = (result.mapscrape_api_base || DEFAULT_API_BASE).replace(/\/+$/, '');
+      token = result.mapscrape_token || '';
+      apiBaseInput.value = apiBase;
+      tokenInput.value = token;
+      const connected = Boolean(apiBase && token);
+      setConnected(connected);
+      if (!connected) configBox.style.display = 'block';
     });
 
-    // Listener de mensagens do background (progresso da coleta)
-    chrome.runtime.onMessage.addListener((request) => {
-      if (request.action === 'placesCollected') {
-        collectedCount = request.collected || collectedCount;
-        const el = document.getElementById('statusCollected');
-        if (el) el.textContent = collectedCount;
-      }
-    });
+    const stateRes = await chrome.runtime.sendMessage({ action: 'getJobStatus' }).catch(() => null);
+    if (stateRes && stateRes.isCollecting && stateRes.job) {
+      currentJob = stateRes.job;
+      setBusy(true);
+      statusCard.style.display = 'block';
+      statusJobId.textContent = currentJob.jobId;
+      statusCollected.textContent = String(stateRes.collectedCount || 0);
+      statusText.textContent = 'Coletando no Google Maps...';
+      pollInterval = setInterval(() => { void pollJob(currentJob.jobId); }, 2500);
+    }
   }
 
-  // Event listeners
+  toggleConfigBtn.addEventListener('click', () => {
+    configBox.style.display = configBox.style.display === 'none' ? 'block' : 'none';
+  });
+  saveConfigBtn.addEventListener('click', saveAndTestConfig);
   scrapeForm.addEventListener('submit', startCollection);
   stopBtn.addEventListener('click', stopCollection);
   openMapsBtn.addEventListener('click', openMaps);
 
-  init();
+  void init();
 })();

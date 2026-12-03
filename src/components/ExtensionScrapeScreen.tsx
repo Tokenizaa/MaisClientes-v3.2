@@ -1,34 +1,23 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Play,
-  Square,
-  Loader2,
+  Download,
+  Copy,
+  Check,
   CheckCircle2,
   AlertTriangle,
-  ExternalLink,
   Puzzle,
-  Globe,
   ClipboardList,
   RefreshCw,
+  Eye,
+  EyeOff,
+  FolderOpen,
+  Settings2,
+  ShieldCheck,
+  Terminal,
+  ExternalLink,
 } from 'lucide-react';
-import { PlaceRecord } from '../shared/types';
-
-// Declaração do objeto chrome (disponível em contexto de extensão)
-declare const chrome: {
-  runtime: {
-    sendMessage: (message: any, callback?: (response: any) => void) => void;
-    lastError: { message?: string } | null;
-  };
-};
-
-function accountFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
-  const token =
-    window.sessionStorage.getItem('mapscrape_api_key') ||
-    window.sessionStorage.getItem('mapscrape_session_token');
-  const headers = new Headers(init.headers || {});
-  if (token) headers.set('Authorization', `Bearer ${token}`);
-  return fetch(input, { ...init, headers, cache: 'no-store' });
-}
+import { ScrapeJob } from '../shared/types';
+import { apiFetch, getAuthToken } from '../utils/api';
 
 export interface ExtensionScrapeProps {
   onGoToResults?: () => void;
@@ -37,320 +26,342 @@ export interface ExtensionScrapeProps {
 export const ExtensionScrapeScreen: React.FC<ExtensionScrapeProps> = ({
   onGoToResults,
 }) => {
-  const [segment, setSegment] = useState('');
-  const [location, setLocation] = useState('');
-  const [limit, setLimit] = useState(20);
-  const [jobId, setJobId] = useState('');
-  const [isCreating, setIsCreating] = useState(false);
-  const [isCollecting, setIsCollecting] = useState(false);
-  const [collectedCount, setCollectedCount] = useState(0);
-  const [message, setMessage] = useState('');
-  const [messageType, setMessageType] = useState<'info' | 'success' | 'error'>('info');
-  const [extensionInstalled, setExtensionInstalled] = useState<boolean | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [showToken, setShowToken] = useState(false);
+  const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
+  const [extensionJobs, setExtensionJobs] = useState<ScrapeJob[]>([]);
+  const [isLoadingJobs, setIsLoadingJobs] = useState(false);
 
-  const API_BASE = window.location.origin;
+  const platformUrl = window.location.origin;
+  const authToken = getAuthToken() || '';
+  const maskedToken = authToken
+    ? authToken.length > 14
+      ? `${authToken.slice(0, 8)}••••••••••••${authToken.slice(-6)}`
+      : '••••••••••••'
+    : '';
 
-  // Verificar se a extensão está instalada via runtime.sendMessage
-  useEffect(() => {
-    const checkExtension = () => {
-      if (typeof chrome === 'undefined' || !chrome.runtime) {
-        setExtensionInstalled(false);
-        return;
-      }
-      try {
-        chrome.runtime.sendMessage(
-          { action: 'getState' },
-          (response: any) => {
-            if (chrome.runtime.lastError) {
-              setExtensionInstalled(false);
-            } else {
-              setExtensionInstalled(!!response?.state?.isConnected);
-            }
-          }
-        );
-      } catch {
-        setExtensionInstalled(false);
-      }
-    };
-    checkExtension();
-    const interval = setInterval(checkExtension, 5000);
-    return () => clearInterval(interval);
+  const copyText = async (value: string, fieldKey: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(fieldKey);
+      setTimeout(() => setCopiedField(null), 2000);
+    } catch {
+      // Fallback ignored
+    }
+  };
+
+  const loadExtensionJobs = useCallback(async () => {
+    setIsLoadingJobs(true);
+    try {
+      const res = await apiFetch('/api/v1/jobs', { cache: 'no-store' });
+      if (!res.ok) return;
+      const body = await res.json();
+      const allJobs: ScrapeJob[] = Array.isArray(body?.data) ? body.data : Array.isArray(body) ? body : [];
+      const filtered = allJobs
+        .filter((j) => j.source === 'browser_extension')
+        .slice(0, 6);
+      setExtensionJobs(filtered);
+    } catch {
+      // Ignore transient errors
+    } finally {
+      setIsLoadingJobs(false);
+    }
   }, []);
 
-  // Polling de status do job
-  const [pollJobId, setPollJobId] = useState<string | null>(null);
-
   useEffect(() => {
-    if (!pollJobId) return;
-    const interval = setInterval(async () => {
-      try {
-        const res = await accountFetch(`/api/v1/jobs/${encodeURIComponent(pollJobId)}`);
-        if (!res.ok) return;
-        const data = await res.json();
-        const job = data.data || data;
-        setCollectedCount(job.total_collected || 0);
-        if (job.status !== 'running') {
-          setIsCollecting(false);
-          setPollJobId(null);
-          clearInterval(interval);
-        }
-      } catch {
-        // ignorar erros de polling
-      }
-    }, 3000);
+    void loadExtensionJobs();
+    const interval = setInterval(() => { void loadExtensionJobs(); }, 5000);
     return () => clearInterval(interval);
-  }, [pollJobId]);
+  }, [loadExtensionJobs]);
 
-  const createJob = async () => {
-    if (!segment.trim() || !location.trim()) return;
-    setIsCreating(true);
+  const handleDownloadExtension = async () => {
+    setIsDownloading(true);
+    setDownloadError('');
     try {
-      const resp = await accountFetch('/api/v1/jobs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          segment,
-          location,
-          limit,
-          projectName: `${segment} · ${location}`,
-          categoryName: segment,
-          source: 'browser_extension',
-        }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || 'Falha ao criar job.');
-      setJobId(data.jobId || data.id);
-      setIsCollecting(true);
-      setPollJobId(data.jobId || data.id);
-    } catch (err: any) {
-      setMessage(err instanceof Error ? err.message : 'Erro ao criar job.');
-      setMessageType('error');
-    } finally {
-      setIsCreating(false);
-    }
-  };
-
-  const startCollection = () => {
-    if (!extensionInstalled) {
-      const url = 'https://chromewebstore.google.com/';
-      window.open(url, '_blank');
-      return;
-    }
-    // Notificar o background script da extensão para iniciar coleta
-    chrome.runtime.sendMessage(
-      { action: 'startScraping', job: { jobId, segment, location, limit } },
-      (response: any) => {
-        if (chrome.runtime.lastError || !response?.success) {
-          setMessage('Extensão não respondeu. Certifique-se de que ela está instalada e conectada.');
-          setMessageType('error');
-          return;
-        }
-        setIsCollecting(true);
+      const res = await apiFetch('/api/v1/extension/download', { cache: 'no-store' });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.error || `Falha ao baixar pacote (HTTP ${res.status}).`);
       }
-    );
-  };
-
-  const stopCollection = () => {
-    chrome.runtime.sendMessage({ action: 'stopScraping' });
-    setIsCollecting(false);
-    setPollJobId(null);
-  };
-
-  const openMaps = () => {
-    const url = `https://www.google.com/maps/search/${encodeURIComponent(`${segment} ${location}`)}`;
-    window.open(url, '_blank');
-  };
-
-  const reset = () => {
-    setJobId('');
-    setIsCollecting(false);
-    setCollectedCount(0);
-    setPollJobId(null);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'mapscrape-extension.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setDownloadError(err instanceof Error ? err.message : 'Erro ao baixar a extensão.');
+    } finally {
+      setIsDownloading(false);
+    }
   };
 
   return (
-    <div className="max-w-4xl mx-auto py-6 space-y-6">
-      <div className="bg-[#0b1429] border border-[#17274f] rounded-2xl p-6 sm:p-8 shadow-2xl">
-        <div className="flex items-center gap-3 mb-4">
-          <Puzzle className="w-6 h-6 text-blue-400" />
-          <h2 className="text-xl font-bold text-white">Extensão do Navegador</h2>
-        </div>
-        <p className="text-slate-300 text-sm mb-6">
-          A extensão do MapScrape coleta estabelecimentos do Google Maps diretamente
-          no seu navegador, sem necessidade de infraestrutura de browser remoto.
-        </p>
+    <div className="max-w-5xl mx-auto py-4 space-y-6">
+      {/* Header + Download Card */}
+      <div className="bg-[#0b1429] border border-[#17274f] rounded-2xl p-6 sm:p-8 shadow-2xl space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/25 text-blue-300 text-xs font-semibold uppercase tracking-wider">
+              <Puzzle className="w-3.5 h-3.5 text-blue-400" />
+              <span>Instalação Direta · Modo Desenvolvedor</span>
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+              Extensão do Navegador
+            </h1>
+            <p className="text-slate-300 text-sm max-w-2xl leading-relaxed">
+              Coleta estabelecimentos diretamente do Google Maps usando o seu próprio Chrome, Edge ou Brave — sem precisar da Chrome Web Store e sem consumir slots de Browserless.
+            </p>
+          </div>
 
-        {/* Status da extensão */}
-        <div className={`p-3 rounded-xl border flex items-center gap-3 mb-6 ${
-          extensionInstalled === null
-            ? 'bg-[#070e20] border-[#1d3162] text-slate-400'
-            : extensionInstalled
-              ? 'bg-green-900/20 border-green-500/30 text-green-300'
-              : 'bg-rose-900/20 border-rose-500/30 text-rose-300'
-        }`}>
-          {extensionInstalled === null ? (
-            <RefreshCw className="w-4 h-4 animate-spin" />
-          ) : extensionInstalled ? (
-            <CheckCircle2 className="w-4 h-4" />
-          ) : (
-            <AlertTriangle className="w-4 h-4" />
-          )}
-          <span className="text-sm font-medium">
-            {extensionInstalled === null
-              ? 'Verificando extensão...'
-              : extensionInstalled
-                ? 'Extensão instalada e conectada'
-                : 'Extensão não encontrada'}
-          </span>
-          {extensionInstalled === false && (
-            <button
-              onClick={() => {
-                const url = 'https://chromewebstore.google.com/';
-                window.open(url, '_blank');
-              }}
-              className="ml-auto text-xs text-blue-400 hover:text-blue-300 underline"
-            >
-              Instalar extensão
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleDownloadExtension}
+            disabled={isDownloading}
+            className="shrink-0 inline-flex items-center justify-center gap-2.5 px-6 py-3.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold text-sm rounded-xl shadow-lg shadow-blue-950/50 transition-colors cursor-pointer"
+          >
+            {isDownloading ? (
+              <RefreshCw className="w-4 h-4 animate-spin" />
+            ) : (
+              <Download className="w-4 h-4" />
+            )}
+            <span>{isDownloading ? 'Gerando pacote...' : 'Baixar Extensão (.zip)'}</span>
+          </button>
         </div>
 
-        {extensionInstalled === false && (
-          <div className="p-4 rounded-xl bg-[#081024] border border-[#17274f] mb-6">
-            <h3 className="text-xs font-bold text-slate-400 uppercase mb-3">Como instalar:</h3>
-            <ol className="text-sm text-slate-300 space-y-2 ml-4 list-decimal">
-              <li>Acesse a <strong>Chrome Web Store</strong> e procure por "MapScrape"</li>
-              <li>Clique em <strong>Adicionar ao Chrome</strong></li>
-              <li>Faça login no MapScrape no seu navegador</li>
-              <li>Volte aqui e configure sua coleta</li>
-            </ol>
+        {downloadError && (
+          <div className="p-3.5 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-sm flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+            <span>{downloadError}</span>
           </div>
         )}
 
-        {extensionInstalled !== false && (
-          <form onSubmit={(e) => { e.preventDefault(); createJob(); }} className="space-y-4">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <label className="block text-sm font-semibold text-slate-200">Segmento <span className="text-blue-400">*</span></label>
-                <input
-                  type="text"
-                  value={segment}
-                  onChange={(e) => setSegment(e.target.value)}
-                  placeholder="Ex: Restaurantes, Clínicas Odontológicas..."
-                  className="w-full rounded-xl border border-[#1d3162] bg-[#070e20] px-3.5 py-3 text-sm text-slate-100 focus:border-blue-500 outline-none"
-                />
-              </div>
-              <div className="space-y-2">
-                <label className="block text-sm font-semibold text-slate-200">Localização <span className="text-blue-400">*</span></label>
-                <input
-                  type="text"
-                  value={location}
-                  onChange={(e) => setLocation(e.target.value)}
-                  placeholder="Ex: São Paulo, SP"
-                  className="w-full rounded-xl border border-[#1d3162] bg-[#070e20] px-3.5 py-3 text-sm text-slate-100 focus:border-blue-500 outline-none"
-                />
-              </div>
-              <div className="space-y-2">
-                <label className="block text-sm font-semibold text-slate-200">Limite</label>
-                <select
-                  value={limit}
-                  onChange={(e) => setLimit(parseInt(e.target.value, 10))}
-                  className="w-full rounded-xl border border-[#1d3162] bg-[#070e20] px-3.5 py-3 text-sm text-slate-100 focus:border-blue-500 outline-none"
-                >
-                  <option value="10">10</option>
-                  <option value="20">20</option>
-                  <option value="50">50</option>
-                  <option value="100">100</option>
-                </select>
-              </div>
-            </div>
+        {/* Step-by-step Developer Mode Installation Guide */}
+        <div className="bg-[#070e20] border border-[#1d3162] rounded-xl p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <h2 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
+              <Settings2 className="w-4 h-4 text-blue-400" />
+              Passo a passo para instalar como Desenvolvedor
+            </h2>
             <button
-              type="submit"
-              disabled={isCreating || !segment.trim() || !location.trim()}
-              className="w-full py-3.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              type="button"
+              onClick={() => copyText('chrome://extensions', 'chrome_url')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0b1429] hover:bg-[#122247] border border-[#1d3162] text-xs font-mono text-blue-300 transition-colors cursor-pointer"
             >
-              {isCreating ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+              {copiedField === 'chrome_url' ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="text-emerald-300">Copiado!</span>
+                </>
               ) : (
-                <Play className="w-4 h-4" />
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copiar chrome://extensions</span>
+                </>
               )}
-              <span>{isCreating ? 'Criando job...' : 'Criar Job (Extensão)'}</span>
             </button>
-          </form>
-        )}
+          </div>
 
-        {jobId && extensionInstalled && (
-          <div className="mt-6 p-4 rounded-xl bg-[#081024] border border-[#17274f] space-y-4">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-medium text-slate-300">Job ID:</span>
-              <code className="text-xs text-blue-400 bg-blue-900/20 px-2 py-1 rounded">{jobId}</code>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            <div className="p-4 rounded-xl bg-[#0b1429]/80 border border-slate-800/80 space-y-1.5">
+              <div className="flex items-center gap-2 text-xs font-bold text-blue-300">
+                <span className="w-5 h-5 rounded-full bg-blue-600/30 border border-blue-500/40 flex items-center justify-center text-[11px]">1</span>
+                <span>Baixe e descompacte o ZIP</span>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Clique em <strong>Baixar Extensão (.zip)</strong> acima e extraia a pasta <code className="text-blue-300">mapscrape-extension</code> para um local fixo no seu computador (não apague a pasta depois).
+              </p>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <button
-                onClick={startCollection}
-                disabled={isCollecting}
-                className="flex-1 py-3 bg-blue-600/10 hover:bg-blue-600/20 disabled:opacity-50 border border-blue-500/30 rounded-xl text-blue-300 text-sm font-medium flex items-center justify-center gap-2 cursor-pointer transition-colors"
-              >
-                <Globe className="w-4 h-4" />
-                <span>Iniciar Coleta na Extensão</span>
-              </button>
-              <button
-                onClick={openMaps}
-                className="flex-1 py-3 bg-slate-700/50 hover:bg-slate-600 border border-slate-500 rounded-xl text-slate-200 text-sm font-medium flex items-center justify-center gap-2 cursor-pointer transition-colors"
-              >
-                <ExternalLink className="w-4 h-4" />
-                <span>Abrir Google Maps</span>
-              </button>
-              <button
-                onClick={stopCollection}
-                disabled={!isCollecting}
-                className="flex-1 py-3 bg-red-950/60 hover:bg-red-900/80 disabled:opacity-50 border border-red-700/50 rounded-xl text-red-300 text-sm font-medium flex items-center justify-center gap-2 cursor-pointer transition-colors"
-              >
-                <Square className="w-4 h-4" />
-                <span>Parar</span>
-              </button>
+
+            <div className="p-4 rounded-xl bg-[#0b1429]/80 border border-slate-800/80 space-y-1.5">
+              <div className="flex items-center gap-2 text-xs font-bold text-blue-300">
+                <span className="w-5 h-5 rounded-full bg-blue-600/30 border border-blue-500/40 flex items-center justify-center text-[11px]">2</span>
+                <span>Abra a página de extensões</span>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Abra uma nova aba no navegador e cole <code className="text-blue-300">chrome://extensions</code> (no Edge use <code className="text-blue-300">edge://extensions</code>; no Brave <code className="text-blue-300">brave://extensions</code>).
+              </p>
             </div>
-            <div className="bg-[#070e20] border border-[#1d3162] rounded-xl p-4">
-              <h3 className="text-xs font-bold text-slate-400 uppercase mb-3">Status:</h3>
-              <div className="space-y-1 text-sm text-slate-300">
-                <div className="flex justify-between">
-                  <span>Coletados:</span>
-                  <span className="font-mono text-blue-400">{collectedCount}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Limite:</span>
-                  <span>{limit}</span>
-                </div>
+
+            <div className="p-4 rounded-xl bg-[#0b1429]/80 border border-slate-800/80 space-y-1.5">
+              <div className="flex items-center gap-2 text-xs font-bold text-blue-300">
+                <span className="w-5 h-5 rounded-full bg-blue-600/30 border border-blue-500/40 flex items-center justify-center text-[11px]">3</span>
+                <span>Ative o Modo do Desenvolvedor</span>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                No canto superior direito da página de extensões, ative a chave <strong>Modo do desenvolvedor</strong> (<em>Developer mode</em>).
+              </p>
+            </div>
+
+            <div className="p-4 rounded-xl bg-[#0b1429]/80 border border-slate-800/80 space-y-1.5">
+              <div className="flex items-center gap-2 text-xs font-bold text-blue-300">
+                <span className="w-5 h-5 rounded-full bg-blue-600/30 border border-blue-500/40 flex items-center justify-center text-[11px]">4</span>
+                <span>Carregue a pasta descompactada</span>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Clique em <strong>Carregar sem compactação</strong> (<em>Load unpacked</em>) e selecione a pasta <code className="text-blue-300">mapscrape-extension</code> que contém o <code className="text-blue-300">manifest.json</code>.
+              </p>
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-lg bg-blue-950/30 border border-blue-500/20 text-xs text-blue-200 flex items-start gap-2.5">
+            <FolderOpen className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
+            <span>
+              <strong>Dica:</strong> o pacote baixado já vem pré-configurado com a URL desta plataforma. Depois de carregar a extensão, fixe-a na barra do Chrome, abra o ícone <strong>MapScrape</strong> e cole o Token abaixo.
+            </span>
+          </div>
+        </div>
+
+        {/* Quick Connection Credentials */}
+        <div className="bg-[#070e20] border border-[#1d3162] rounded-xl p-5 sm:p-6 space-y-4">
+          <h2 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            Dados de Conexão para colar na Extensão
+          </h2>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-400 uppercase">URL da Plataforma</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={platformUrl}
+                  className="flex-1 rounded-lg border border-[#1d3162] bg-[#0b1429] px-3 py-2.5 text-xs font-mono text-slate-200 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => copyText(platformUrl, 'url')}
+                  className="px-3 py-2.5 rounded-lg bg-blue-600/15 hover:bg-blue-600/25 border border-blue-500/30 text-blue-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedField === 'url' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedField === 'url' ? 'Copiado' : 'Copiar'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-400 uppercase">Seu Token de Acesso</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={showToken ? authToken : maskedToken}
+                  placeholder="Faça login para gerar token"
+                  className="flex-1 rounded-lg border border-[#1d3162] bg-[#0b1429] px-3 py-2.5 text-xs font-mono text-slate-200 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowToken((v) => !v)}
+                  className="p-2.5 rounded-lg bg-[#0b1429] hover:bg-[#122247] border border-[#1d3162] text-slate-300 cursor-pointer"
+                  title={showToken ? 'Ocultar token' : 'Mostrar token'}
+                >
+                  {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  disabled={!authToken}
+                  onClick={() => copyText(authToken, 'token')}
+                  className="px-3 py-2.5 rounded-lg bg-blue-600/15 hover:bg-blue-600/25 disabled:opacity-40 border border-blue-500/30 text-blue-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedField === 'token' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedField === 'token' ? 'Copiado' : 'Copiar'}</span>
+                </button>
               </div>
             </div>
           </div>
-        )}
+        </div>
+      </div>
 
-        {message && (
-          <div className={`p-3 rounded-lg text-sm font-medium flex items-center gap-2 ${
-            messageType === 'success'
-              ? 'bg-green-500/10 border border-green-500/30 text-green-300'
-              : messageType === 'error'
-                ? 'bg-rose-500/10 border border-rose-500/30 text-rose-300'
-                : 'bg-blue-500/10 border border-blue-500/30 text-blue-300'
-          }`}>
-            {messageType === 'success' && <CheckCircle2 className="w-4 h-4" />}
-            {messageType === 'error' && <AlertTriangle className="w-4 h-4" />}
-            <span>{message}</span>
+      {/* Live Monitor of Extension Jobs */}
+      <div className="bg-[#0b1429] border border-[#17274f] rounded-2xl p-6 shadow-xl space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Terminal className="w-4 h-4 text-blue-400" />
+            <h2 className="text-sm font-bold text-white uppercase tracking-wider">
+              Coletas Recentes via Extensão
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => { void loadExtensionJobs(); }}
+              disabled={isLoadingJobs}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#070e20] hover:bg-[#122247] border border-[#1d3162] text-xs font-medium text-slate-300 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingJobs ? 'animate-spin' : ''}`} />
+              <span>Atualizar</span>
+            </button>
+            {onGoToResults && (
+              <button
+                type="button"
+                onClick={onGoToResults}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                <span>Ver Base de Leads</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {extensionJobs.length === 0 ? (
+          <div className="p-6 rounded-xl bg-[#070e20] border border-[#1d3162]/60 text-center text-xs text-slate-400">
+            Nenhuma coleta iniciada pela extensão ainda. Instale o pacote acima, conecte seu token e inicie uma busca pelo popup da extensão.
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {extensionJobs.map((job) => (
+              <div
+                key={job.id}
+                className="p-4 rounded-xl bg-[#070e20] border border-[#1d3162] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-sm text-white truncate">
+                      {job.segment} · {job.location}
+                    </span>
+                    <span
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
+                        job.status === 'completed'
+                          ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                          : job.status === 'running'
+                            ? 'bg-blue-950/60 border-blue-500/40 text-blue-300'
+                            : 'bg-slate-800 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {job.status === 'completed' ? 'Concluída' : job.status === 'running' ? 'Em andamento' : job.status}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-1 truncate">{job.status_message || job.current_step}</p>
+                </div>
+                <div className="flex items-center gap-4 shrink-0">
+                  <div className="text-right">
+                    <div className="text-sm font-mono font-bold text-blue-300">
+                      {job.total_collected}/{job.limit_requested}
+                    </div>
+                    <div className="text-[10px] text-slate-500 uppercase">Salvos</div>
+                  </div>
+                  {onGoToResults && job.total_collected > 0 && (
+                    <button
+                      type="button"
+                      onClick={onGoToResults}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600/15 hover:bg-blue-600/25 border border-blue-500/30 text-blue-300 text-xs font-semibold cursor-pointer"
+                    >
+                      <span>Abrir Leads</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </div>
-
-      {collectedCount > 0 && onGoToResults && (
-        <div className="flex justify-center">
-          <button
-            onClick={onGoToResults}
-            className="px-6 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-semibold transition-colors"
-          >
-            <ClipboardList className="w-4 h-4 mr-2" />Ver Resultados Coletados
-          </button>
-        </div>
-      )}
     </div>
   );
 };
