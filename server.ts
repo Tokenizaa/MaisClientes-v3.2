@@ -2356,7 +2356,7 @@ export async function createApp() {
         status: 'ok',
         service: 'mapscrape-api',
         apiVersion: 'v1',
-        database: this.supabase ? 'connected' : 'unavailable',
+        database: (store as any).supabase ? 'connected' : 'unavailable',
         timestamp: new Date().toISOString(),
       });
     } catch {
