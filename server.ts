@@ -2732,7 +2732,12 @@ export async function createApp() {
       const { jobId, query, category, sortBy = 'collected_at', sortOrder = 'desc', offset = '0', limit = '25' } = req.query;
 
       let visiblePlaces: PlaceRecord[];
-      const associations = await store.getUserPlaceAssociations(user.id);
+      let associations: Array<{ place_id: string; job_id: string }> | null = null;
+      try {
+        associations = await store.getUserPlaceAssociations(user.id);
+      } catch {
+        associations = null; // Sem Supabase: usa fallback baseado nos jobs do usuário
+      }
       if (associations) {
         const requestedJobId = typeof jobId === 'string' ? jobId.trim() : '';
         const visiblePlaceIds = new Set(
@@ -3507,7 +3512,12 @@ export async function createApp() {
       return state.places;
     }
 
-    const associations = await store.getUserPlaceAssociations(user.id);
+    let associations: Array<{ place_id: string; job_id: string }> | null = null;
+    try {
+      associations = await store.getUserPlaceAssociations(user.id);
+    } catch {
+      associations = null;
+    }
     if (associations && associations.length > 0) {
       const visiblePlaceIds = new Set(
         associations
