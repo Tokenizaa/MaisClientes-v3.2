@@ -9,3 +9,4 @@ coverage/
 
 # Local runtime data and user/lead records
 .data/
+.vercel
