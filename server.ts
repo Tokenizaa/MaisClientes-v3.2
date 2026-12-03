@@ -842,7 +842,7 @@ class Store {
     const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
     if (!url || !key) {
       if (process.env.VERCEL === '1' || process.env.NODE_ENV === 'production') {
-        throw new Error('Configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY na Vercel.');
+        console.warn('[Store] SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY não configurados; iniciando sem persistência.');
       }
       return;
     }
@@ -850,54 +850,61 @@ class Store {
     this.supabase = createClient(url, key, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
-    const { data, error } = await this.supabase
-      .from('app_state')
-      .select('state')
-      .eq('id', 'main')
-      .maybeSingle();
-    if (error) throw new Error(`Falha ao carregar dados do Supabase: ${error.message}`);
 
-    if (data?.state && typeof data.state === 'object') {
-      this.state = { ...getInitialStore(), ...(data.state as StoreState) };
-    } else {
-      // A new production database starts empty; never publish demo accounts or fake lead records.
+    // Carregar estado do Supabase de forma tolerante a falhas: se o edge
+    // runtime não conseguir alcançar o Supabase, inicia com estado vazio
+    // em vez de derrubar toda a aplicação.
+    try {
+      const { data, error } = await this.supabase
+        .from('app_state')
+        .select('state')
+        .eq('id', 'main')
+        .maybeSingle();
+      if (error) {
+        console.warn('[Store] Falha ao carregar app_state do Supabase:', error.message);
+      } else if (data?.state && typeof data.state === 'object') {
+        this.state = { ...getInitialStore(), ...(data.state as StoreState) };
+      } else {
+        this.state = {
+          users: [], jobs: [], places: [], projects: [], categories: [],
+          credentials: [], logs: [], settings: {},
+        };
+      }
+    } catch (err: any) {
+      console.warn('[Store] Não foi possível conectar ao Supabase na inicialização:', err?.message || err);
       this.state = {
-        users: [],
-        jobs: [],
-        places: [],
-        projects: [],
-        categories: [],
-        credentials: [],
-        logs: [],
-        settings: {},
+        users: [], jobs: [], places: [], projects: [], categories: [],
+        credentials: [], logs: [], settings: {},
       };
-      // Do not write the global app_state snapshot during cold start.
-      // The first real mutation will persist the initialized state.
     }
 
-    // The relational places table is the source of truth. app_state is a
-    // compatibility snapshot and can lag behind successful relational inserts.
-    // Hydrate every page before serving leads or doing in-memory comparisons.
-    const relationalPlaces: PlaceRecord[] = [];
-    for (let offset = 0; ; offset += 500) {
-      const { data: placeRows, error: placesError } = await this.supabase
-        .from('places')
-        .select('*')
-        .order('collected_at', { ascending: false })
-        .range(offset, offset + 499);
-      if (placesError) throw new Error('Falha ao carregar estabelecimentos do banco: ' + placesError.message);
-      relationalPlaces.push(...((placeRows || []) as unknown as PlaceRecord[]));
-      if (!placeRows || placeRows.length < 500) break;
-    }
-    this.state.places = relationalPlaces;
-
-    const currentPlaces = this.state.places || [];
-    const deduplicatedPlaces = deduplicatePlaceSnapshot(currentPlaces);
-    if (deduplicatedPlaces.length !== currentPlaces.length) {
-      console.warn(`[Store] Removendo ${currentPlaces.length - deduplicatedPlaces.length} duplicidade(s) do snapshot local de estabelecimentos.`);
-      this.state.places = deduplicatedPlaces;
-      // Keep startup read-only. A cold-start deduplication must never enqueue
-      // a full app_state + relational-table rewrite before API routes are ready.
+    // Hydrate relational places (tolerante a falhas de rede)
+    try {
+      const relationalPlaces: PlaceRecord[] = [];
+      for (let offset = 0; ; offset += 500) {
+        const { data: placeRows, error: placesError } = await this.supabase
+          .from('places')
+          .select('*')
+          .order('collected_at', { ascending: false })
+          .range(offset, offset + 499);
+        if (placesError) {
+          console.warn('[Store] Falha ao carregar places do Supabase:', placesError.message);
+          break;
+        }
+        relationalPlaces.push(...((placeRows || []) as unknown as PlaceRecord[]));
+        if (!placeRows || placeRows.length < 500) break;
+      }
+      if (relationalPlaces.length > 0) {
+        this.state.places = relationalPlaces;
+        const currentPlaces = this.state.places || [];
+        const deduplicatedPlaces = deduplicatePlaceSnapshot(currentPlaces);
+        if (deduplicatedPlaces.length !== currentPlaces.length) {
+          console.warn(`[Store] Removendo ${currentPlaces.length - deduplicatedPlaces.length} duplicidade(s) do snapshot local de estabelecimentos.`);
+          this.state.places = deduplicatedPlaces;
+        }
+      }
+    } catch (err: any) {
+      console.warn('[Store] Falha ao hidratar places do Supabase:', err?.message || err);
     }
   }
 
