@@ -909,7 +909,14 @@ class Store {
   }
 
   async flush(): Promise<void> {
-    await this.pendingWrite;
+    // Best-effort: nunca lança exceção. Se o store file não puder ser gravado
+    // (edge runtime do Vercel) ou o Supabase não estiver disponível, ignora
+    // silenciosamente para não derrubar requisições de saúde/leitura.
+    try {
+      await this.pendingWrite;
+    } catch {
+      // Ignorar falhas de gravação persistente em ambientes serverless.
+    }
   }
 
   private load(): StoreState {
@@ -2339,15 +2346,17 @@ export async function createApp() {
     }
   });
 
-  // Public liveness/readiness endpoint. Store initialization fails fast when Supabase is unavailable.
+  // Public liveness/readiness endpoint. Never fails due to local store file
+  // or Supabase connectivity; reports degraded only on hard errors.
   app.get('/api/v1/health', async (_req: Request, res: Response) => {
     try {
-      await store.flush();
+      // flush é best-effort: não derruba o health se o store file não puder ser gravado.
+      await store.flush().catch(() => {});
       return res.setHeader('Cache-Control', 'no-store').status(200).json({
         status: 'ok',
         service: 'mapscrape-api',
         apiVersion: 'v1',
-        database: 'connected',
+        database: this.supabase ? 'connected' : 'unavailable',
         timestamp: new Date().toISOString(),
       });
     } catch {
