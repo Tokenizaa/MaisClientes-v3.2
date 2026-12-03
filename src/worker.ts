@@ -98,7 +98,7 @@ async function readBody(req: Request): Promise<unknown> {
   return req.formData();
 }
 
-function requireAuth(req: Request, env: Env): { user: UserProfile } | Response {
+async function requireAuth(req: Request, env: Env): Promise<{ user: UserProfile } | Response> {
   const auth = req.headers.get('authorization') || '';
   const token = auth.replace(/^Bearer\s+/i, '');
   if (!token) return error('Autenticação necessária.', 401);
@@ -567,7 +567,7 @@ export default {
 
     // Auth me
     if (path === '/api/auth/me' && method === 'GET') {
-      const auth = requireAuth(request, env);
+      const auth = await requireAuth(request, env);
       if (auth instanceof Response) return auth;
       try {
         const db = getDb(env);
@@ -593,7 +593,7 @@ export default {
 
     // Jobs list
     if (path === '/api/v1/jobs' && method === 'GET') {
-      const auth = requireAuth(request, env);
+      const auth = await requireAuth(request, env);
       if (auth instanceof Response) return auth;
       try {
         const db = getDb(env);
@@ -611,7 +611,7 @@ export default {
 
     // Create job - dispara Durable Object para execução real
     if (path === '/api/v1/jobs' && method === 'POST') {
-      const auth = requireAuth(request, env);
+      const auth = await requireAuth(request, env);
       if (auth instanceof Response) return auth;
       try {
         const body = (await readBody(request)) as { segment?: string; location?: string; limit?: number; projectName?: string; categoryName?: string; source?: 'remote' | 'browser_extension' };
@@ -766,7 +766,7 @@ export default {
     // Update job status (usado pela extensão do navegador para reportar progresso)
     const jobPatchMatch = path.match(/^\/api\/v1\/jobs\/([^/]+)$/);
     if (jobPatchMatch && method === 'PATCH') {
-      const auth = requireAuth(request, env);
+      const auth = await requireAuth(request, env);
       if (auth instanceof Response) return auth;
       try {
         const body = (await readBody(request)) as { status?: string; status_message?: string; total_collected?: number; total_duplicates?: number; total_errors?: number; };
@@ -793,7 +793,7 @@ export default {
     // Stop job
     const stopMatch = path.match(/^\/api\/v1\/jobs\/([^/]+)\/stop$/);
     if (stopMatch && method === 'POST') {
-      const auth = requireAuth(request, env);
+      const auth = await requireAuth(request, env);
       if (auth instanceof Response) return auth;
       try {
         const id = env.SESSION_PROXY.idFromName(stopMatch[1]);
@@ -808,7 +808,7 @@ export default {
     // Job detail
     const jobDetailMatch = path.match(/^\/api\/v1\/jobs\/([^/]+)$/);
     if (jobDetailMatch && method === 'GET') {
-      const auth = requireAuth(request, env);
+      const auth = await requireAuth(request, env);
       if (auth instanceof Response) return auth;
       try {
         const db = getDb(env);
@@ -827,7 +827,7 @@ export default {
 
     // Leads list
     if (path === '/api/v1/leads' && method === 'GET') {
-      const auth = requireAuth(request, env);
+      const auth = await requireAuth(request, env);
       if (auth instanceof Response) return auth;
       try {
         const db = getDb(env);
@@ -844,7 +844,7 @@ export default {
 
     // Categories
     if (path === '/api/v1/categories' && method === 'GET') {
-      const auth = requireAuth(request, env);
+      const auth = await requireAuth(request, env);
       if (auth instanceof Response) return auth;
       try {
         const db = getDb(env);
@@ -861,7 +861,7 @@ export default {
 
     // Projects
     if (path === '/api/v1/projects' && method === 'GET') {
-      const auth = requireAuth(request, env);
+      const auth = await requireAuth(request, env);
       if (auth instanceof Response) return auth;
       try {
         const db = getDb(env);
@@ -891,7 +891,7 @@ export default {
 
     // Coleta client-side: recebe lugares coletados pelo navegador do usuário
     if (path === '/api/v1/scrape/collect' && method === 'POST') {
-      const auth = requireAuth(request, env);
+      const auth = await requireAuth(request, env);
       if (auth instanceof Response) return auth;
       try {
         const body = (await readBody(request)) as {
