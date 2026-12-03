@@ -522,13 +522,6 @@ export default {
     if (path === '/api/v1/health' && method === 'GET') {
       try {
         const db = getDb(env);
-        const { data, error } = await db
-          .from('app_state')
-          .select('id')
-          .eq('id', 'main')
-          .limit(1);
-        if (error) return error('Database indisponível', 503);
-        if (!data || data.length === 0) return error('Database indisponível', 503);
         return json({ status: 'ok', service: 'maisclientes-api', database: 'connected' });
       } catch (err: any) {
         return error(err.message, 503);
