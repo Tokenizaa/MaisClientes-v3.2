@@ -106,7 +106,31 @@ function requireAuth(req: Request, env: Env): { user: UserProfile } | Response {
   const userId = token.startsWith('sess_') ? token.slice(5) : null;
   if (!userId) return error('Token inválido.', 401);
 
-  return { user: { id: userId, email: '', name: '', role: 'user', created_at: '' } };
+  // Validar o usuário contra a tabela app_users no Supabase
+  try {
+    const db = getDb(env);
+    const { data, error: dbError } = await db
+      .from('app_users')
+      .select('id, email, name, role, created_at')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (dbError || !data) {
+      return error('Usuário não encontrado.', 401);
+    }
+
+    return {
+      user: {
+        id: data.id,
+        email: data.email,
+        name: data.name || '',
+        role: (data.role as 'admin' | 'user') || 'user',
+        created_at: data.created_at,
+      },
+    };
+  } catch (err: any) {
+    return error('Falha na autenticação.', 500);
+  }
 }
 
 async function sha256(input: string): Promise<string> {

@@ -1284,6 +1284,7 @@ class Store {
         total_errors: job.total_errors, current_step: job.current_step ?? null,
         heartbeat_at: job.heartbeat_at ?? null,
         created_at: job.created_at, completed_at: job.completed_at ?? null,
+        source: job.source ?? null,
       };
 
       let { error: jobError } = await client.from('scrape_jobs').upsert(jobRow, { onConflict: 'id' });
@@ -1386,6 +1387,7 @@ class Store {
           heartbeat_at: item.heartbeat_at ?? null,
           created_at: item.created_at,
           completed_at: item.completed_at ?? null,
+          source: item.source ?? null,
         }));
 
         let { error } = await client.from('scrape_jobs').upsert(jobRows, { onConflict: 'id' });
@@ -1704,7 +1706,7 @@ async function executeScrapeJob(
     }));
 
     const searchQuery = `${segment} ${location}`.trim();
-    let page: Page;
+    let page: Page | null = null;
     const openSearchPage = async (): Promise<void> => {
       const activeBrowser = browser ?? await ensureBrowser();
       page = await activeBrowser.newPage();
@@ -1777,7 +1779,7 @@ async function executeScrapeJob(
 
       let links: string[];
       try {
-        links = await page.evaluate(() =>
+        links = await page!.evaluate(() =>
           Array.from(document.querySelectorAll('a[href*="/maps/place/"]'))
             .map((element) => (element as HTMLAnchorElement).href)
             .filter((href): href is string => Boolean(href) && href.includes('/maps/place/'))
@@ -1939,7 +1941,7 @@ async function executeScrapeJob(
 
       if (job.total_collected >= limit || cancelled || pauseReason) break;
       try {
-        const beforeScroll = await page.evaluate((selector) => {
+        const beforeScroll = await page!.evaluate((selector) => {
           const feed = document.querySelector(selector) as HTMLElement | null;
           const links = Array.from(document.querySelectorAll('a[href*="/maps/place/"]')) as HTMLAnchorElement[];
           if (feed) feed.scrollTo({ top: feed.scrollHeight, behavior: 'instant' as ScrollBehavior });
@@ -1954,7 +1956,7 @@ async function executeScrapeJob(
   
         // Google Maps uses infinite scrolling. Wait for actual feed growth or a
         // changed tail result; a fixed sleep alone can miss delayed pagination.
-        await page.waitForFunction((selector, previous) => {
+        await page!.waitForFunction((selector, previous) => {
           const feed = document.querySelector(selector) as HTMLElement | null;
           const links = Array.from(document.querySelectorAll('a[href*="/maps/place/"]')) as HTMLAnchorElement[];
           const visibleText = (document.body?.innerText || '').toLocaleLowerCase();
@@ -1980,7 +1982,7 @@ async function executeScrapeJob(
         });
         await new Promise((resolve) => setTimeout(resolve, 500));
   
-        const afterScroll = await page.evaluate((selector) => {
+        const afterScroll = await page!.evaluate((selector) => {
           const feed = document.querySelector(selector) as HTMLElement | null;
           const links = Array.from(document.querySelectorAll('a[href*="/maps/place/"]')) as HTMLAnchorElement[];
           return {
@@ -2099,7 +2101,7 @@ async function executeScrapeJob(
     await store.persistScrapeProgress(job, jobLease || undefined).catch(() => {});
   } finally {
     if (leaseRenewal) clearInterval(leaseRenewal);
-    await browser?.close().catch(() => {});
+    await (browser as Browser | null)?.close().catch(() => {});
     activeScrapeJobs.delete(jobId);
     if (jobLease) await releaseScrapeJobLease(job, jobLease);
   }
@@ -2387,10 +2389,12 @@ export async function createApp() {
 
   app.post('/api/v1/jobs', async (req: Request, res: Response) => {
     try {
-      const { segment, location, limit, projectName, categoryName } = req.body;
+      const { segment, location, limit, projectName, categoryName, source } = req.body;
       if (!segment || !location) {
         return res.status(400).json({ error: 'Segmento e Localização são campos obrigatórios.' });
       }
+
+      const jobSource = source === 'browser_extension' ? 'browser_extension' : 'remote';
 
       const user = resolveUserFromRequest(req);
       if (!user) return res.status(401).json({ error: 'Autenticação necessária.' });
@@ -2524,14 +2528,30 @@ export async function createApp() {
         segment: String(segment).trim(), project_name: project.name,
         project_id: project.id, category_id: category.id,
         location: String(location).trim(), limit_requested: numLimit,
-        status: 'running',
-        status_message: `Meta de ${numLimit} novos contatos. Iniciando coleta...`,
+        status: jobSource === 'browser_extension' ? 'running' : 'running',
+        status_message: jobSource === 'browser_extension'
+          ? 'Job criado. Aguardando inicialização da extensão do navegador...'
+          : `Meta de ${numLimit} novos contatos. Iniciando coleta...`,
         total_found: 0, total_collected: 0, total_duplicates: 0, total_errors: 0,
-        current_step: 'Iniciando navegador...',
+        current_step: jobSource === 'browser_extension'
+          ? 'Pronto para coleta via extensão.'
+          : 'Iniciando navegador...',
         heartbeat_at: new Date().toISOString(), created_at: new Date().toISOString(),
+        source: jobSource,
       };
       state.jobs.unshift(newJob);
       await store.persistScrapeProgress(newJob);
+
+      // Quando a origem é a extensão do navegador, não inicia o scraping remoto.
+      // A extensão executa a coleta no navegador do usuário e envia via
+      // POST /api/v1/scrape/collect. O frontend faz polling do status.
+      if (jobSource === 'browser_extension') {
+        return res.status(201).json({
+          data: { jobId, job: newJob },
+          jobId,
+          message: 'Job criado. Inicie a coleta pela extensão do navegador.',
+        });
+      }
 
       // Start the direct scraping pipeline: scrape, deduplicate, save
       if (process.env.VERCEL === '1') {
@@ -2595,6 +2615,66 @@ export async function createApp() {
     } catch (err: any) {
       console.error('[Jobs] Failed to stop job:', err?.message || err);
       return res.status(500).json({ error: 'Não foi possível interromper a coleta.' });
+    }
+  });
+
+  // PATCH /api/v1/jobs/:id - Atualiza status de um job (usado pela extensão do navegador)
+  app.patch('/api/v1/jobs/:id', async (req: Request, res: Response) => {
+    try {
+      const user = resolveUserFromRequest(req);
+      if (!user) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+      const body = req.body as {
+        status?: string;
+        status_message?: string;
+        total_collected?: number;
+        total_duplicates?: number;
+        total_errors?: number;
+        current_step?: string;
+      };
+      const jobId = req.params.id;
+
+      const state = store.getState();
+      const existingJob = state.jobs.find((j) => j.id === jobId && j.user_id === user.id);
+      if (!existingJob) {
+        return res.status(404).json({ error: 'Coleta não encontrada.' });
+      }
+
+      const updateData: Record<string, unknown> = {};
+      if (body.status !== undefined) updateData.status = body.status;
+      if (body.status_message !== undefined) updateData.status_message = body.status_message;
+      if (body.total_collected !== undefined) updateData.total_collected = body.total_collected;
+      if (body.total_duplicates !== undefined) updateData.total_duplicates = body.total_duplicates;
+      if (body.total_errors !== undefined) updateData.total_errors = body.total_errors;
+      if (body.current_step !== undefined) updateData.current_step = body.current_step;
+      updateData.heartbeat_at = new Date().toISOString();
+      if (body.status && body.status !== 'running') {
+        updateData.completed_at = new Date().toISOString();
+      }
+
+      // Atualizar snapshot local
+      Object.assign(existingJob, updateData);
+      await store.persistScrapeProgress(existingJob);
+
+      // Sincronizar com banco relacional (Supabase)
+      const db = (store as any).supabase;
+      if (db) {
+        const { error: dbError } = await db
+          .from('scrape_jobs')
+          .update(updateData)
+          .eq('id', jobId)
+          .eq('user_id', user.id);
+        if (dbError) return res.status(500).json({ error: dbError.message });
+      }
+
+      return res.setHeader('Cache-Control', 'no-store').json({
+        success: true,
+        jobId,
+        data: existingJob,
+      });
+    } catch (err: any) {
+      console.error('[Jobs] Failed to patch job:', err?.message || err);
+      return res.status(500).json({ error: 'Não foi atualizar o job.' });
     }
   });
 
@@ -3859,6 +3939,154 @@ export async function createApp() {
       });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err.message || 'Falha ao testar conexão.' });
+    }
+  });
+
+  // =========================================================================
+  // 10.5. COLETA CLIENT-SIDE / EXTENSÃO (/api/v1/scrape/collect)
+  // Recebe lotes de lugares coletados pelo navegador do usuário (extensão ou client-side).
+  // =========================================================================
+
+  app.post('/api/v1/scrape/collect', async (req: Request, res: Response) => {
+    try {
+      const user = resolveUserFromRequest(req);
+      if (!user) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+      const body = req.body as {
+        jobId?: string;
+        segment?: string;
+        location?: string;
+        places?: Array<{
+          id?: string;
+          name: string;
+          category?: string;
+          address?: string;
+          phone?: string;
+          website?: string;
+          rating?: string;
+          review_count?: string;
+          city?: string;
+          state?: string;
+          source_url?: string;
+          maps_url?: string;
+        }>;
+      };
+
+      if (!body.jobId) return res.status(400).json({ error: 'jobId é obrigatório.' });
+      if (!body.places || !Array.isArray(body.places) || body.places.length === 0) {
+        return res.status(400).json({ error: 'Nenhum lugar para coletar.' });
+      }
+
+      // Verificar se o job existe e pertence ao usuário
+      const state = store.getState();
+      const job = state.jobs.find((j) => j.id === body.jobId && j.user_id === user.id);
+      if (!job) return res.status(404).json({ error: 'Coleta não encontrada.' });
+
+      const now = new Date().toISOString();
+      const saved: any[] = [];
+      const db = (store as any).supabase;
+
+      for (const place of body.places) {
+        const placeId = place.id || `place_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+        const placeRecord = {
+          id: placeId,
+          job_id: body.jobId,
+          user_id: user.id,
+          segment: body.segment || job.segment || '',
+          name: place.name || 'Estabelecimento',
+          category: place.category || job.segment || '',
+          address: place.address || '',
+          phone: place.phone || '',
+          website: place.website || '',
+          rating: place.rating || '',
+          review_count: place.review_count || '',
+          city: place.city || '',
+          state: place.state || '',
+          collected_at: now,
+          source_url: place.source_url || '',
+          maps_url: place.maps_url || '',
+          source_place_id: '',
+        };
+
+        if (db) {
+          const { error: insertError } = await db.from('places').insert(placeRecord);
+          if (insertError) continue;
+        } else {
+          const fullPlace: PlaceRecord = {
+            id: placeId,
+            job_id: body.jobId,
+            name: place.name || 'Estabelecimento',
+            category: place.category || job.segment || '',
+            address: place.address || '',
+            phone: place.phone || '',
+            website: place.website || '',
+            rating: place.rating || '',
+            review_count: place.review_count || '',
+            price_range: '',
+            opening_hours: '',
+            business_status: '',
+            latitude: '',
+            longitude: '',
+            maps_url: place.maps_url || '',
+            description: '',
+            services_attributes: '',
+            neighborhood: undefined,
+            photos: undefined,
+            videos: undefined,
+            logo_url: undefined,
+            booking_url: undefined,
+            social_links: undefined,
+            reviews: undefined,
+            review_topics: undefined,
+            additional_attributes: undefined,
+            media_items: undefined,
+            plus_code: undefined,
+            postal_code: undefined,
+            country: undefined,
+            city: place.city || '',
+            state: place.state || '',
+            source_place_id: '',
+            source_url: place.source_url || '',
+            attributes: undefined,
+            accessibility_attributes: undefined,
+            next_opening_text: undefined,
+            next_open_day: undefined,
+            next_open_time: undefined,
+            visible_photos_count: undefined,
+            popular_times: undefined,
+            rating_distribution: undefined,
+            review_highlights: undefined,
+            field_status: undefined,
+            collected_at: now,
+          };
+          state.places.push(fullPlace);
+        }
+        saved.push({ id: placeId, ...place });
+      }
+
+      // Atualizar job com total coletado
+      if (db) {
+        await db.from('scrape_jobs').update({
+          total_collected: saved.length,
+          status_message: `Coleta client-side concluída: ${saved.length} estabelecimento(s) salvo(s).`,
+          current_step: 'Concluído',
+          heartbeat_at: now,
+        }).eq('id', body.jobId).eq('user_id', user.id);
+      } else {
+        job.total_collected = saved.length;
+        job.status_message = `Coleta client-side concluída: ${saved.length} estabelecimento(s) salvo(s).`;
+        job.current_step = 'Concluído';
+        job.heartbeat_at = now;
+        store.persist();
+      }
+
+      return res.status(201).json({
+        jobId: body.jobId,
+        collected: saved.length,
+        places: saved,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Erro ao coletar lugares.' });
     }
   });
 

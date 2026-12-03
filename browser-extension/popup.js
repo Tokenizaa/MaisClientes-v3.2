@@ -6,7 +6,15 @@
 (function () {
   'use strict';
 
-  const API_BASE = 'https://maisclientes-api.olfnetto.workers.dev';
+  const DEFAULT_API_BASE = 'https://maisclientes-api.olfnetto.workers.dev';
+  let API_BASE = DEFAULT_API_BASE;
+
+  // Lê API base do storage da extensão (se configurado)
+  chrome.storage.local.get(['mapscrape_api_base'], (result) => {
+    if (result.mapscrape_api_base) {
+      API_BASE = result.mapscrape_api_base;
+    }
+  });
 
   // Elementos DOM
   const scrapeForm = document.getElementById('scrapeForm');

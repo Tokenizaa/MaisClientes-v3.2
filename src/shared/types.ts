@@ -123,6 +123,8 @@ export interface ScrapeJob {
   heartbeat_at?: string;
   created_at: string;
   completed_at?: string;
+  /** Origem da coleta: 'remote' (navegador remoto/Cloudflare) ou 'browser_extension' (extensão do usuário). */
+  source?: 'remote' | 'browser_extension';
 }
 
 export interface ScrapeStartPayload {

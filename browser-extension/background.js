@@ -5,7 +5,24 @@
 // - Coordenar execução do content script nas páginas do Google Maps
 // - Enviar resultados coletados para a API existente
 
-const API_BASE = 'https://maisclientes-api.olfnetto.workers.dev';
+const DEFAULT_API_BASE = 'https://maisclientes-api.olfnetto.workers.dev';
+
+// Resolve a API base dinamicamente: valor salvo em storage (se houver) ou default.
+let API_BASE = DEFAULT_API_BASE;
+
+function resolveApiBase() {
+  // Lê do storage se disponível
+  try {
+    const stored = chrome.storage.local.get && chrome.storage.local.get(['mapscrape_api_base']);
+    if (stored && typeof stored.then === 'function') {
+      stored.then((result) => {
+        if (result.mapscrape_api_base) {
+          API_BASE = result.mapscrape_api_base;
+        }
+      }).catch(() => {});
+    }
+  } catch {}
+}
 
 // Estado da extensão
 let extensionState = {
@@ -16,33 +33,19 @@ let extensionState = {
   token: null,
 };
 
-// Armazenar token de autenticação recebido da plataforma
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local') {
-    if (changes.mapscrape_token) {
-      extensionState.token = changes.mapscrape_token.newValue || null;
-      extensionState.isConnected = Boolean(extensionState.token);
-    }
-    if (changes.mapscrape_api_base) {
-      // Permitir sobrescrever API base via storage (útil para testes)
-      const val = changes.mapscrape_api_base.newValue;
-      if (val) {
-        // Não sobrescrever API_BASE diretamente (const), apenas logar
-        console.info('[MapScrape BG] API base override ignorado via storage.');
-      }
-    }
-  }
-});
-
-// Inicializar estado do storage
+// Inicializar estado do storage (inclui API base)
 chrome.storage.local.get([
   'mapscrape_token',
   'mapscrape_user',
   'mapscrape_extension_enabled',
+  'mapscrape_api_base',
 ], (result) => {
   extensionState.token = result.mapscrape_token || null;
   extensionState.isConnected = Boolean(extensionState.token);
-  console.info('[MapScrape BG] Extensão inicializada. Conectada:', extensionState.isConnected);
+  if (result.mapscrape_api_base) {
+    API_BASE = result.mapscrape_api_base;
+  }
+  console.info('[MapScrape BG] Extensão inicializada. Conectada:', extensionState.isConnected, '| API_BASE:', API_BASE);
 });
 
 // Listener de mensagens de content scripts e popup
